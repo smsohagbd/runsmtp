@@ -53,6 +53,15 @@ else
   echo "==> Existing config.toml kept"
 fi
 
+# Older installs were created with SMTP on 1025. The default is 1035 now, so
+# migrate that exact value while leaving any custom port untouched.
+if grep -q '^bind = "0.0.0.0:1025"' "$INSTALL_DIR/config.toml"; then
+  sed -i 's/^bind = "0.0.0.0:1025"/bind = "0.0.0.0:1035"/' "$INSTALL_DIR/config.toml"
+  echo "==> Migrated SMTP bind 1025 -> 1035 in config.toml"
+fi
+
+SMTP_BIND="$(grep -m1 '^bind = ' "$INSTALL_DIR/config.toml" | cut -d'"' -f2)"
+
 # relay.db and relay.key are created by the app on first start and are kept.
 if ! id -u "$APP" >/dev/null 2>&1; then
   useradd --system --home "$INSTALL_DIR" --shell /usr/sbin/nologin "$APP"
@@ -88,12 +97,31 @@ systemctl daemon-reload
 systemctl enable "$SERVICE" >/dev/null
 systemctl restart "$SERVICE"
 
-sleep 1
+sleep 2
+if ! systemctl is-active --quiet "$SERVICE"; then
+  echo "Service failed to start. Recent logs:" >&2
+  journalctl -u "$SERVICE" --no-pager --lines=30 >&2 || true
+  exit 1
+fi
+
+PORT="${SMTP_BIND##*:}"
+SMTP_OK=1
+if command -v ss >/dev/null 2>&1; then
+  ss -ltn | grep -q ":${PORT} " || SMTP_OK=0
+else
+  (exec 3<>"/dev/tcp/127.0.0.1/${PORT}") 2>/dev/null || SMTP_OK=0
+fi
+if [[ "$SMTP_OK" -ne 1 ]]; then
+  echo "SMTP did not start on port ${PORT}. Recent logs:" >&2
+  journalctl -u "$SERVICE" --no-pager --lines=30 >&2 || true
+  exit 1
+fi
+
 systemctl --no-pager --lines=0 status "$SERVICE" || true
 
 echo
 echo "Done. Dashboard: http://<server-ip>:8080"
-echo "SMTP: <server-ip>:1035"
+echo "SMTP bind: ${SMTP_BIND}"
 echo "Login: smsohag (see setup.md)"
 echo "Open ports 1035 and 8080 in your firewall / provider security group."
 echo "Data (relay.db, relay.key, config.toml) lives in ${INSTALL_DIR} and survives updates."
