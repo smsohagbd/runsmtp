@@ -69,10 +69,10 @@ Login korar por nicher card gulо fill koro:
 - Test connection → `250` asha uchit
 
 ## 6. Queue dekha / control
-Dashboard e:
-- **Queue** stats: pending / invalid / contact_added / broadcast_created / sent / failed
-- **Batches** table: broadcast id, status, error
-- `Retry failed items` — failed item gulo abar queue te
+Dashboard e alada **Queue** ar **Log** section, duitatei page per 20 items:
+- **Queue**: queue stats (pending / invalid / contact_added / broadcast_created / sent / failed) + per-item list (email, status, batch, broadcast, attempts, error)
+- **Log**: protita broadcast batch (status, broadcast id, error)
+- Prev / Next diye page change; `Retry failed items` failed item gulo abar queue te dey
 
 ## 7. Useful commands
 ```powershell

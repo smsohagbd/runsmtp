@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use anyhow::Result;
 use axum::{
-    extract::{Path, Request, State},
+    extract::{Path, Query, Request, State},
     http::{header, HeaderMap, HeaderValue, StatusCode},
     middleware::{self, Next},
     response::{Html, IntoResponse, Redirect, Response},
@@ -47,6 +47,7 @@ fn router(state: Arc<AppState>) -> Router {
         )
         .route("/accounts/{id}/test", post(test_account))
         .route("/queue/stats", get(queue_stats))
+        .route("/queue/items", get(queue_items))
         .route("/batches", get(list_batches))
         .route("/queue/retry-failed", post(retry_failed))
         .route("/settings/verifier", get(get_verifier).put(save_verifier))
@@ -353,7 +354,88 @@ async fn test_account(
     }
 }
 
-async fn list_batches(State(state): State<Arc<AppState>>) -> Result<Json<Value>, ApiError> {
+#[derive(Deserialize)]
+struct PageQuery {
+    page: Option<i64>,
+    per_page: Option<i64>,
+}
+
+fn page_params(query: &PageQuery) -> (i64, i64, i64) {
+    let page = query.page.unwrap_or(1).max(1);
+    let per_page = query.per_page.unwrap_or(20).clamp(1, 100);
+    (page, per_page, (page - 1) * per_page)
+}
+
+async fn queue_items(
+    State(state): State<Arc<AppState>>,
+    Query(query): Query<PageQuery>,
+) -> Result<Json<Value>, ApiError> {
+    let (page, per_page, offset) = page_params(&query);
+
+    let total: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM queue")
+        .fetch_one(&state.pool)
+        .await
+        .map_err(ApiError::internal)?;
+
+    let rows = sqlx::query_as::<
+        _,
+        (
+            i64,
+            String,
+            String,
+            Option<i64>,
+            Option<String>,
+            Option<String>,
+            i64,
+            i64,
+        ),
+    >(
+        "SELECT id, email, status, batch_id, broadcast_id, error, attempts, created_at
+         FROM queue ORDER BY id DESC LIMIT ? OFFSET ?",
+    )
+    .bind(per_page)
+    .bind(offset)
+    .fetch_all(&state.pool)
+    .await
+    .map_err(ApiError::internal)?;
+
+    let items: Vec<Value> = rows
+        .into_iter()
+        .map(
+            |(id, email, status, batch_id, broadcast_id, error, attempts, created_at)| {
+                json!({
+                    "id": id,
+                    "email": email,
+                    "status": status,
+                    "batch_id": batch_id,
+                    "broadcast_id": broadcast_id,
+                    "error": error,
+                    "attempts": attempts,
+                    "created_at": created_at,
+                })
+            },
+        )
+        .collect();
+
+    Ok(Json(json!({
+        "items": items,
+        "total": total,
+        "page": page,
+        "per_page": per_page,
+    })))
+}
+
+async fn list_batches(
+    State(state): State<Arc<AppState>>,
+    Query(query): Query<PageQuery>,
+) -> Result<Json<Value>, ApiError> {
+    let (page, per_page, offset) = page_params(&query);
+
+    let total: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM batches")
+        .fetch_one(&state.pool)
+        .await
+        .map_err(ApiError::internal)?;
+
     let rows = sqlx::query_as::<
         _,
         (
@@ -367,8 +449,10 @@ async fn list_batches(State(state): State<Arc<AppState>>) -> Result<Json<Value>,
         ),
     >(
         "SELECT id, account_id, status, content_hash, broadcast_id, error, created_at
-         FROM batches ORDER BY id DESC LIMIT 200",
+         FROM batches ORDER BY id DESC LIMIT ? OFFSET ?",
     )
+    .bind(per_page)
+    .bind(offset)
     .fetch_all(&state.pool)
     .await
     .map_err(ApiError::internal)?;
@@ -390,7 +474,12 @@ async fn list_batches(State(state): State<Arc<AppState>>) -> Result<Json<Value>,
         )
         .collect();
 
-    Ok(Json(Value::Array(batches)))
+    Ok(Json(json!({
+        "items": batches,
+        "total": total,
+        "page": page,
+        "per_page": per_page,
+    })))
 }
 
 async fn retry_failed(State(state): State<Arc<AppState>>) -> Result<Json<Value>, ApiError> {
@@ -794,13 +883,34 @@ const DASHBOARD: &str = r##"<!doctype html>
     <button onclick="refresh()">Refresh</button>
   </div>
   <table style="margin-top:12px">
+    <thead><tr><th>ID</th><th>Email</th><th>Status</th><th>Batch</th><th>Broadcast</th><th>Attempts</th><th>Error</th><th>Created</th></tr></thead>
+    <tbody id="queueRows"></tbody>
+  </table>
+  <div class="row">
+    <button id="queuePrev" onclick="queuePage(-1)">Prev</button>
+    <span id="queuePageInfo" class="muted"></span>
+    <button id="queueNext" onclick="queuePage(1)">Next</button>
+  </div>
+</div>
+
+<div class="card">
+  <h2>Log</h2>
+  <p class="muted" style="margin:0">Every broadcast batch, newest first.</p>
+  <table style="margin-top:12px">
     <thead><tr><th>Batch</th><th>Account</th><th>Status</th><th>Broadcast</th><th>Error</th><th>Created</th></tr></thead>
     <tbody id="batches"></tbody>
   </table>
+  <div class="row">
+    <button id="logPrev" onclick="logPage(-1)">Prev</button>
+    <span id="logPageInfo" class="muted"></span>
+    <button id="logNext" onclick="logPage(1)">Next</button>
+  </div>
 </div>
 
 <script>
 const $ = (id) => document.getElementById(id);
+let queuePageNo = 1;
+let logPageNo = 1;
 
 async function api(path, options = {}) {
   const headers = Object.assign({}, options.headers || {});
@@ -886,11 +996,38 @@ async function loadAccounts() {
   }
 }
 
+async function loadQueue() {
+  const data = await api('/queue/items?page=' + queuePageNo + '&per_page=20');
+  const body = $('queueRows');
+  body.replaceChildren();
+  for (const item of data.items) {
+    const row = document.createElement('tr');
+    cell(row, item.id);
+    cell(row, item.email);
+    cell(row, item.status);
+    cell(row, item.batch_id == null ? '-' : item.batch_id);
+    cell(row, item.broadcast_id || '-');
+    cell(row, item.attempts);
+    cell(row, item.error || '');
+    cell(row, new Date(item.created_at * 1000).toLocaleString());
+    body.appendChild(row);
+  }
+  const pages = Math.max(1, Math.ceil(data.total / data.per_page));
+  $('queuePageInfo').textContent = 'Page ' + data.page + ' / ' + pages + ' · ' + data.total + ' items';
+  $('queuePrev').disabled = data.page <= 1;
+  $('queueNext').disabled = data.page >= pages;
+}
+
+function queuePage(delta) {
+  queuePageNo = Math.max(1, queuePageNo + delta);
+  loadQueue().catch(fail);
+}
+
 async function loadBatches() {
-  const list = await api('/batches');
+  const data = await api('/batches?page=' + logPageNo + '&per_page=20');
   const body = $('batches');
   body.replaceChildren();
-  for (const batch of list) {
+  for (const batch of data.items) {
     const row = document.createElement('tr');
     cell(row, batch.id);
     cell(row, batch.account_id);
@@ -900,6 +1037,15 @@ async function loadBatches() {
     cell(row, new Date(batch.created_at * 1000).toLocaleString());
     body.appendChild(row);
   }
+  const pages = Math.max(1, Math.ceil(data.total / data.per_page));
+  $('logPageInfo').textContent = 'Page ' + data.page + ' / ' + pages + ' · ' + data.total + ' items';
+  $('logPrev').disabled = data.page <= 1;
+  $('logNext').disabled = data.page >= pages;
+}
+
+function logPage(delta) {
+  logPageNo = Math.max(1, logPageNo + delta);
+  loadBatches().catch(fail);
 }
 
 async function loadVerifier() {
@@ -930,7 +1076,7 @@ async function loadBatch() {
 
 async function refresh() {
   clearError();
-  const tasks = [loadStatus(), loadStats(), loadAccounts(), loadBatches(), loadVerifier(), loadSmtp(), loadBatch()];
+  const tasks = [loadStatus(), loadStats(), loadQueue(), loadAccounts(), loadBatches(), loadVerifier(), loadSmtp(), loadBatch()];
   for (const task of tasks) {
     try { await task; } catch (e) { fail(e); }
   }
