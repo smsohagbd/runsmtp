@@ -73,11 +73,12 @@ Dashboard e alada **Queue** ar **Log** section, duitatei page per 20 items:
 - **Queue**: queue stats (pending / invalid / contact_added / broadcast_created / sent / failed) + per-item list (email, status, batch, broadcast, attempts, error)
 - **Log**: protita broadcast batch (status, broadcast id, error)
 - Prev / Next diye page change; `Retry failed items` failed item gulo abar queue te dey
+- Broadcast sent hole contact **delete hoy na** — shudhu segment theke remove hoy. Prottek 2 min e check kore account e `500+` live contact hole oldest gulo delete kore (`[retention]` config: `interval_secs`, `max_contacts`). Active segment er contact kokhono delete hoy na.
 
 ## 7. Useful commands
 ```powershell
 cargo run -- demo                 # offline one-email circle (mock Resend/Stalwart, no real send)
-cargo test                        # 18 tests
+cargo test                        # 19 tests
 cargo test --test cycle_e2e -- --nocapture
 cargo fmt; cargo clippy --all-targets -- -D warnings
 ```

@@ -15,6 +15,7 @@ pub struct Config {
     pub admin: AdminConfig,
     pub verifier: VerifierConfig,
     pub resend: ResendConfig,
+    pub retention: RetentionConfig,
     pub security: SecurityConfig,
     pub log: LogConfig,
 }
@@ -135,8 +136,24 @@ impl Default for ResendConfig {
     fn default() -> Self {
         Self {
             base_url: "https://api.resend.com".to_string(),
-            min_interval_ms: 500,
+            min_interval_ms: 100,
             inject_unsubscribe: true,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(default)]
+pub struct RetentionConfig {
+    pub interval_secs: u64,
+    pub max_contacts: i64,
+}
+
+impl Default for RetentionConfig {
+    fn default() -> Self {
+        Self {
+            interval_secs: 120,
+            max_contacts: 500,
         }
     }
 }
@@ -253,6 +270,16 @@ impl Config {
                 self.resend.min_interval_ms = n;
             }
         }
+        if let Ok(v) = std::env::var("RETENTION_INTERVAL_SECS") {
+            if let Ok(n) = v.parse() {
+                self.retention.interval_secs = n;
+            }
+        }
+        if let Ok(v) = std::env::var("RETENTION_MAX_CONTACTS") {
+            if let Ok(n) = v.parse() {
+                self.retention.max_contacts = n;
+            }
+        }
         if let Ok(v) = std::env::var("ENCRYPTION_KEY") {
             self.security.encryption_key = v;
         }
@@ -270,6 +297,12 @@ impl Config {
         }
         if self.batch.size < 1 || self.batch.size > 50 {
             bail!("batch.size must be between 1 and 50");
+        }
+        if self.retention.max_contacts < 1 {
+            bail!("retention.max_contacts must be at least 1");
+        }
+        if self.retention.interval_secs < 10 {
+            bail!("retention.interval_secs must be at least 10");
         }
         if self.queue.max_size < 0 {
             bail!("queue.max_size must be 0 (unlimited) or positive");

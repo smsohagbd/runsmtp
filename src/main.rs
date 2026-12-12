@@ -95,6 +95,11 @@ async fn serve(args: Vec<String>) -> Result<()> {
         scheduler::run(scheduler_state).await;
     });
 
+    let retention_state = state.clone();
+    tokio::spawn(async move {
+        resend_relay::retention::run(retention_state).await;
+    });
+
     admin::serve(state).await?;
     Ok(())
 }

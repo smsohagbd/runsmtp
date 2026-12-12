@@ -6,7 +6,8 @@
 # DB_PATH, ADMIN_BIND, ADMIN_TOKEN, VERIFIER_URL, VERIFIER_METHOD,
 # VERIFIER_USERNAME, VERIFIER_PASSWORD, VERIFIER_VALID_PATH,
 # VERIFIER_INVALID_PATH, RESEND_BASE_URL, RESEND_MIN_INTERVAL_MS,
-# ENCRYPTION_KEY, ENCRYPTION_KEY_FILE, LOG_LEVEL.
+# ENCRYPTION_KEY, ENCRYPTION_KEY_FILE, LOG_LEVEL, RETENTION_INTERVAL_SECS,
+# RETENTION_MAX_CONTACTS.
 
 [smtp]
 bind = "0.0.0.0:1035"
@@ -55,8 +56,16 @@ valid_path = "valid"
 
 [resend]
 base_url = "https://api.resend.com"
-min_interval_ms = 500
+# Resend allows ~10 requests/sec per key; 100ms spacing = max 10/sec.
+min_interval_ms = 100
 inject_unsubscribe = true
+
+[retention]
+# Contacts are kept after a broadcast (only removed from the segment). Every
+# interval_secs the oldest ones are deleted once the account has more than
+# max_contacts live contacts.
+interval_secs = 120
+max_contacts = 500
 
 [security]
 # Leave both empty: a random key is generated on first run and saved to

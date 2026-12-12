@@ -11,6 +11,7 @@ limit, so the relay keeps a small segment alive: it verifies addresses, adds a b
 - Unlimited durable queue (SQLite/WAL, single-writer so no `database is locked`)
 - Stalwart verification with a dashboard on/off toggle and test button
 - Multiple Resend accounts with round-robin rotation, cooldowns and encrypted API keys
+- Contacts are kept after sending (removed from the segment) and pruned in the background: every 2 min the oldest are deleted once an account has more than 500
 - Per-batch broadcast names (`Resend Relay - batch N - <subject>`)
 - Admin dashboard + login (`smsohag`), Send test email button, queue/batch view
 - One-command VPS deploy with systemd (`deploy.sh`), data survives updates

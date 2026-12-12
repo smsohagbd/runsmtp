@@ -152,15 +152,16 @@ async fn cleanup_sent_batches(state: &Arc<AppState>) -> Result<()> {
             Err(_) => continue,
         };
 
-        let contacts = sqlx::query_as::<_, (i64, Option<String>)>(
-            "SELECT id, resend_contact_id FROM queue WHERE batch_id = ? AND status = 'sent'",
+        let contacts = sqlx::query_as::<_, (Option<String>,)>(
+            "SELECT resend_contact_id FROM queue WHERE batch_id = ? AND status = 'sent'",
         )
         .bind(batch_id)
         .fetch_all(&state.pool)
         .await?;
 
+        let now = crate::now();
         let mut cleaned = true;
-        for (_, contact_id) in contacts {
+        for (contact_id,) in contacts {
             let Some(contact_id) = contact_id else {
                 continue;
             };
@@ -175,10 +176,15 @@ async fn cleanup_sent_batches(state: &Arc<AppState>) -> Result<()> {
                 cleaned = false;
                 continue;
             }
-            if let Err(error) = client.delete_contact(&contact_id).await {
-                warn!(batch_id, %contact_id, error = %error, "deleting contact failed");
-                cleaned = false;
-            }
+            sqlx::query(
+                "UPDATE contacts SET removed_at = ?
+                 WHERE account_id = ? AND contact_id = ? AND deleted_at IS NULL",
+            )
+            .bind(now)
+            .bind(account_id)
+            .bind(&contact_id)
+            .execute(&state.pool)
+            .await?;
         }
 
         if cleaned {
@@ -187,7 +193,10 @@ async fn cleanup_sent_batches(state: &Arc<AppState>) -> Result<()> {
                 .bind(batch_id)
                 .execute(&state.pool)
                 .await?;
-            debug!(batch_id, "batch contacts cleaned up");
+            debug!(
+                batch_id,
+                "batch contacts removed from segment (kept for retention)"
+            );
         }
     }
 
@@ -321,6 +330,18 @@ async fn dispatch(state: &Arc<AppState>) -> Result<()> {
                         .bind(&contact_id)
                         .bind(now)
                         .bind(item.id)
+                        .execute(&state.pool)
+                        .await?;
+                        sqlx::query(
+                            "INSERT INTO contacts (account_id, contact_id, email, segment_id, created_at)
+                             VALUES (?, ?, ?, ?, ?)
+                             ON CONFLICT(account_id, contact_id) DO UPDATE SET removed_at = NULL",
+                        )
+                        .bind(account.id)
+                        .bind(&contact_id)
+                        .bind(&item.email)
+                        .bind(&account.segment_id)
+                        .bind(now)
                         .execute(&state.pool)
                         .await?;
                         added += 1;

@@ -31,7 +31,8 @@ description: Use when working on this Rust SMTP-to-Resend-Broadcast relay (SMTP 
 - All scheduler runs go through `tick`, which holds `AppState.tick_lock`, so dashboard-triggered ticks and the 60s loop never overlap.
 - Item status: pending -> verifying -> (invalid | contact_added) -> broadcast_created -> sent | failed.
 - Batch status: creating -> sending -> sent -> cleaned, or failed.
-- Cleanup contacts only after broadcast is sent. Persist batch_id before any API call; broadcasts use `Idempotency-Key: relay-batch-<id>` and contacts `contact-<email>`.
+- After a broadcast is sent, contacts are only removed from its segment (kept in the account) and the batch becomes `cleaned`. Retention then deletes the oldest already-removed contacts when live count > `retention.max_contacts`, every `retention.interval_secs` (default 120s / 500). Contacts still in an active segment are never pruned.
+- Resend client throttles to 10 req/s per key (`resend.min_interval_ms = 100`). Persist batch_id before any API call; broadcasts use `Idempotency-Key: relay-batch-<id>` and contacts `contact-<email>`.
 - A new batch for an account only starts when that account has no creating/sending/sent batch; segment is cleared first.
 - Invalid = definitive verifier answer only; network errors retry up to `verifier.max_attempts`, then failed.
 - Verifier can be turned off in the dashboard; off means every recipient is accepted as valid. Its url/user/password/paths live in the `settings` table, seeded from config and re-read every tick.

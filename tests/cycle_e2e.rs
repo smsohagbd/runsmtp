@@ -237,9 +237,21 @@ async fn one_email_completes_the_resend_circle() {
         "contact should be removed from the segment, saw {deleted:?}"
     );
     assert!(
-        deleted.contains(&"/contacts/contact-1".to_string()),
-        "contact should be deleted, saw {deleted:?}"
+        !deleted.contains(&"/contacts/contact-1".to_string()),
+        "contact must be kept after send (retention prunes later), saw {deleted:?}"
     );
+
+    let (removed_at, deleted_at): (Option<i64>, Option<i64>) = sqlx::query_as(
+        "SELECT removed_at, deleted_at FROM contacts WHERE contact_id = 'contact-1'",
+    )
+    .fetch_one(&state.pool)
+    .await
+    .unwrap();
+    assert!(
+        removed_at.is_some(),
+        "contact should be marked as removed from its segment"
+    );
+    assert!(deleted_at.is_none(), "contact should not be deleted yet");
 
     smtp_task.abort();
     state.pool.close().await;

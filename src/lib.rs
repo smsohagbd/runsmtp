@@ -6,6 +6,7 @@ pub mod db;
 pub mod demo;
 pub mod queue;
 pub mod resend;
+pub mod retention;
 pub mod scheduler;
 pub mod settings;
 pub mod smtp;
