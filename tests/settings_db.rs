@@ -140,3 +140,28 @@ async fn smtp_login_is_set_from_settings_and_hashed() {
 
     pool.close().await;
 }
+
+#[tokio::test]
+async fn batch_size_is_seeded_and_validated() {
+    let dir = tempdir().unwrap();
+    let pool = db::connect(&dir.path().join("relay.db")).await.unwrap();
+    let mut cfg = base_config();
+    cfg.batch.size = 20;
+
+    settings::seed(&pool, &cfg, &key()).await.unwrap();
+    assert_eq!(
+        settings::batch_settings(&pool, cfg.batch.size)
+            .await
+            .unwrap()
+            .size,
+        20
+    );
+
+    settings::update_batch_size(&pool, 35).await.unwrap();
+    assert_eq!(settings::batch_settings(&pool, 20).await.unwrap().size, 35);
+
+    assert!(settings::update_batch_size(&pool, 0).await.is_err());
+    assert!(settings::update_batch_size(&pool, 51).await.is_err());
+
+    pool.close().await;
+}

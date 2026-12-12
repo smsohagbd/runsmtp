@@ -40,18 +40,23 @@ Login korar por nicher card gulо fill koro:
    - `MailWizz password` (nijer moto, min 6 char)
    - Save → sathe sathe apply (restart lagbe na). Password argon2 hash hoye DB te thake.
 
-2. **Stalwart verifier**
+2. **Batch**
+   - `Recipients per broadcast` — 1 theke 50 er moddhe, e.g. 20
+   - Save → porer cycle theke ei limit apply (config file edit lage na)
+
+3. **Stalwart verifier**
    - `Endpoint URL`: Stalwart er verify endpoint, e.g. `http://stalwart:8080/api/verify/{email}`
    - Method, Username, Password, `Valid JSON path`, optional `Invalid flag path`
    - `Verify addresses with Stalwart` checkbox = on/off
    - Save → `Test verifier` e ekta email diye verdict dekho (`valid` / `invalid` / `retry`)
    - Off korle kono verification hobe na, sob recipient valid dhora hobe.
 
-3. **Resend accounts**
+4. **Resend accounts**
    - Name, full-access API key (`re_...`), Segment ID, From address, optional Reply-to
    - Add → table theke `test` button e key + segment validate koro
+   - `edit` korle API key khali rakhle purono key tai thake
 
-4. **Send test email**
+5. **Send test email**
    - Recipient address likhe `Send` chapao
    - Eta apnar configured Resend account + segment diye **asol email** pathay (same path jasob MailWizz mail jay)
    - Result e queue/broadcast status dekhabe. Broadcast fully sent hole Queue table e `sent`/`cleaned` dekhbe.

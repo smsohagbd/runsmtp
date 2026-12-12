@@ -26,7 +26,7 @@ description: Use when working on this Rust SMTP-to-Resend-Broadcast relay (SMTP 
 | One-email live demo | src/demo.rs, tests/cycle_e2e.rs |
 
 ## Invariants
-- Batch <=50 (default 20), same content_hash, one Resend account per tick, round-robin, skip cooldown. Queue is unlimited (`queue.max_size = 0`).
+- Batch <=50 (default 20, editable in the dashboard under "Batch"), same content_hash, one Resend account per tick, round-robin, skip cooldown. Queue is unlimited (`queue.max_size = 0`).
 - SQLite runs one connection (WAL + 30s busy timeout + synchronous NORMAL) so writers queue in-process and `database is locked` cannot happen. Dashboard edits that omit `api_key` keep the saved (encrypted) key.
 - All scheduler runs go through `tick`, which holds `AppState.tick_lock`, so dashboard-triggered ticks and the 60s loop never overlap.
 - Item status: pending -> verifying -> (invalid | contact_added) -> broadcast_created -> sent | failed.
@@ -46,7 +46,7 @@ Stalwart path `/account/Management/CustomComponent/LiveDelivery` is a WebUI rout
 `verifier.url` supports `{email}`; the verdict is mapped by `verifier.valid_path` (dotted JSON path, true/valid-word = deliverable) plus optional `invalid_path` flag (true = definitive invalid) or `valid_status`/`invalid_status`. Never guess a new endpoint shape.
 
 ## Settings
-`cargo run` alone is enough: SQLite owns admin users/sessions, SMTP login, verifier settings and accounts; config.toml is optional bootstrap (env overrides all keys). Open `/` on admin.bind, create the admin account on first visit, then set the MailWizz SMTP username/password, Stalwart verifier and Resend accounts from the dashboard. `resend-relay hash-password`/`gen-key` exist only for advanced/import use.
+`cargo run` alone is enough: SQLite owns admin users/sessions, SMTP login, batch size, verifier settings and accounts; config.toml is optional bootstrap (env overrides all keys). Open `/` on admin.bind, create the admin account on first visit, then set the MailWizz SMTP username/password, Stalwart verifier and Resend accounts from the dashboard. `resend-relay hash-password`/`gen-key` exist only for advanced/import use.
 
 ## Commands
 `cargo fmt && cargo clippy --all-targets -- -D warnings && cargo test` before finishing. Use wiremock for Resend/Stalwart; never call real APIs in tests.

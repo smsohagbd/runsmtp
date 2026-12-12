@@ -51,6 +51,7 @@ fn router(state: Arc<AppState>) -> Router {
         .route("/queue/retry-failed", post(retry_failed))
         .route("/settings/verifier", get(get_verifier).put(save_verifier))
         .route("/settings/smtp", get(get_smtp).put(save_smtp))
+        .route("/settings/batch", get(get_batch).put(save_batch))
         .route("/verifier/test", post(test_verifier))
         .route("/test/send", post(send_test))
         .route_layer(middleware::from_fn_with_state(state.clone(), require_auth));
@@ -445,6 +446,28 @@ async fn save_smtp(
 }
 
 #[derive(Deserialize)]
+struct BatchPatch {
+    size: i64,
+}
+
+async fn get_batch(State(state): State<Arc<AppState>>) -> Result<Json<Value>, ApiError> {
+    let batch = settings::batch_settings(&state.pool, state.cfg.batch.size)
+        .await
+        .map_err(ApiError::internal)?;
+    Ok(Json(json!({ "size": batch.size })))
+}
+
+async fn save_batch(
+    State(state): State<Arc<AppState>>,
+    Json(patch): Json<BatchPatch>,
+) -> Result<Json<Value>, ApiError> {
+    settings::update_batch_size(&state.pool, patch.size)
+        .await
+        .map_err(ApiError::bad_request)?;
+    get_batch(State(state)).await
+}
+
+#[derive(Deserialize)]
 struct VerifierTestBody {
     email: String,
 }
@@ -709,6 +732,18 @@ const DASHBOARD: &str = r##"<!doctype html>
 </div>
 
 <div class="card">
+  <h2>Batch</h2>
+  <p class="muted" style="margin:0">How many recipients one broadcast may contain (1-50). Every cycle sends at most this many emails, then waits for the broadcast to finish before the next batch.</p>
+  <form id="batchForm">
+    <div class="grid">
+      <label>Recipients per broadcast<input name="size" type="number" min="1" max="50" required></label>
+      <div><button class="primary" type="submit">Save batch size</button></div>
+    </div>
+    <div class="row"><span id="batchMsg" class="muted"></span></div>
+  </form>
+</div>
+
+<div class="card">
   <h2>Stalwart verifier</h2>
   <form id="verifierForm">
     <label class="switch"><input type="checkbox" name="enabled"> Verify addresses with Stalwart before sending</label>
@@ -888,13 +923,36 @@ async function loadSmtp() {
     (value.password_set ? 'set' : 'NOT set - MailWizz cannot log in yet');
 }
 
+async function loadBatch() {
+  const value = await api('/settings/batch');
+  $('batchForm').elements.size.value = value.size;
+}
+
 async function refresh() {
   clearError();
-  const tasks = [loadStatus(), loadStats(), loadAccounts(), loadBatches(), loadVerifier(), loadSmtp()];
+  const tasks = [loadStatus(), loadStats(), loadAccounts(), loadBatches(), loadVerifier(), loadSmtp(), loadBatch()];
   for (const task of tasks) {
     try { await task; } catch (e) { fail(e); }
   }
 }
+
+document.getElementById('batchForm').addEventListener('submit', async (event) => {
+  event.preventDefault();
+  clearError();
+  $('batchMsg').textContent = '';
+  try {
+    const value = await api('/settings/batch', {
+      method: 'PUT',
+      body: JSON.stringify({ size: Number(event.target.elements.size.value) }),
+    });
+    event.target.elements.size.value = value.size;
+    $('batchMsg').textContent = 'Saved: max ' + value.size + ' recipients per broadcast.';
+    $('batchMsg').className = 'ok';
+  } catch (e) {
+    $('batchMsg').className = 'muted';
+    fail(e);
+  }
+});
 
 document.getElementById('smtpForm').addEventListener('submit', async (event) => {
   event.preventDefault();

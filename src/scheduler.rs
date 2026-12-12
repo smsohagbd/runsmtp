@@ -195,7 +195,10 @@ async fn cleanup_sent_batches(state: &Arc<AppState>) -> Result<()> {
 }
 
 async fn dispatch(state: &Arc<AppState>) -> Result<()> {
-    let Some(spec) = queue::next_batch(&state.pool, state.cfg.batch.size).await? else {
+    let batch_size = settings::batch_settings(&state.pool, state.cfg.batch.size)
+        .await?
+        .size;
+    let Some(spec) = queue::next_batch(&state.pool, batch_size).await? else {
         return Ok(());
     };
 
