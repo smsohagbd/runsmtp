@@ -9,7 +9,7 @@
 # ENCRYPTION_KEY, ENCRYPTION_KEY_FILE, LOG_LEVEL.
 
 [smtp]
-bind = "0.0.0.0:1025"
+bind = "0.0.0.0:1035"
 # Seed values only. The real MailWizz login is set in the dashboard and stored
 # (password hashed with argon2) in SQLite. Leave password_hash empty to be
 # forced through the dashboard setup.

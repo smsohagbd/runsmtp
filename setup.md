@@ -14,7 +14,7 @@ Project folder e:
 cargo run
 ```
 
-`config.toml` na thakleo cholbe (default: SMTP `0.0.0.0:1025`, admin `127.0.0.1:8080`, DB `relay.db`).
+`config.toml` na thakleo cholbe (default: SMTP `0.0.0.0:1035`, admin `127.0.0.1:8080`, DB `relay.db`).
 Prothom run e `relay.key` nijei create hoy (secrets encrypt korar jonno, gitignored).
 
 ## 3. Admin login (fixed)
@@ -63,7 +63,7 @@ Login korar por nicher card gulо fill koro:
 
 ## 5. MailWizz delivery server
 - Host: ei machine er IP (same machine hole `127.0.0.1`)
-- Port: `1025`
+- Port: `1035`
 - Username / Password: dashboard er SMTP intake e ja set korle
 - Encryption: none (TLS nei)
 - Test connection → `250` asha uchit
@@ -77,7 +77,7 @@ Dashboard e alada **Queue** ar **Log** section, duitatei page per 20 items:
 ## 7. Useful commands
 ```powershell
 cargo run -- demo                 # offline one-email circle (mock Resend/Stalwart, no real send)
-cargo test                        # 17 tests
+cargo test                        # 18 tests
 cargo test --test cycle_e2e -- --nocapture
 cargo fmt; cargo clippy --all-targets -- -D warnings
 ```
@@ -115,5 +115,5 @@ systemctl status resend-relay
 journalctl -u resend-relay -f
 ```
 
-Firewall / provider security group e port `1025` (SMTP) ar `8080` (dashboard) open koro.
+Firewall / provider security group e port `1035` (SMTP) ar `8080` (dashboard) open koro.
 Dashboard login: `smsohag` / `SOhag999@#`.

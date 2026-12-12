@@ -93,8 +93,8 @@ systemctl --no-pager --lines=0 status "$SERVICE" || true
 
 echo
 echo "Done. Dashboard: http://<server-ip>:8080"
-echo "SMTP: <server-ip>:1025"
+echo "SMTP: <server-ip>:1035"
 echo "Login: smsohag (see setup.md)"
-echo "Open ports 1025 and 8080 in your firewall / provider security group."
+echo "Open ports 1035 and 8080 in your firewall / provider security group."
 echo "Data (relay.db, relay.key, config.toml) lives in ${INSTALL_DIR} and survives updates."
 echo "Logs: journalctl -u ${SERVICE} -f"

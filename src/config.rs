@@ -30,7 +30,7 @@ pub struct SmtpConfig {
 impl Default for SmtpConfig {
     fn default() -> Self {
         Self {
-            bind: SocketAddr::from(([0, 0, 0, 0], 1025)),
+            bind: SocketAddr::from(([0, 0, 0, 0], 1035)),
             username: "mailwizz".to_string(),
             password_hash: String::new(),
         }

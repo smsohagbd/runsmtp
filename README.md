@@ -7,7 +7,7 @@ limit, so the relay keeps a small segment alive: it verifies addresses, adds a b
 (default 20), creates a broadcast, waits for it to be sent, then cleans the segment.
 
 ## Features
-- SMTP server on `1025` with AUTH PLAIN/LOGIN (credentials managed in the dashboard)
+- SMTP server on `1035` with AUTH PLAIN/LOGIN (credentials managed in the dashboard)
 - Unlimited durable queue (SQLite/WAL, single-writer so no `database is locked`)
 - Stalwart verification with a dashboard on/off toggle and test button
 - Multiple Resend accounts with round-robin rotation, cooldowns and encrypted API keys
@@ -37,7 +37,7 @@ systemctl status resend-relay
 journalctl -u resend-relay -f
 ```
 
-Open ports `1025` (SMTP) and `8080` (dashboard) in your firewall / provider security group.
+Open ports `1035` (SMTP) and `8080` (dashboard) in your firewall / provider security group.
 
 ## Tests
 ```bash

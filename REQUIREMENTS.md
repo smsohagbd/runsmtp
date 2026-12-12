@@ -7,7 +7,7 @@ Why: Resend broadcasts only go to contacts in a segment, and the account has a c
 
 ## 2. Flow
 ```
-MailWizz --SMTP:1025 (AUTH)--> [SMTP server] -> [Queue (SQLite)]
+MailWizz --SMTP:1035 (AUTH)--> [SMTP server] -> [Queue (SQLite)]
 every 60s: [Scheduler] -> pick next Resend account (round-robin)
   1. Cleanup: remove previous batch contacts from that account's segment (only if previous broadcast finished)
   2. Take first <=50 pending queue items (same content group)
@@ -19,8 +19,8 @@ every 60s: [Scheduler] -> pick next Resend account (round-robin)
 ```
 
 ## 3. Components
-### 3.1 SMTP server (port 1025)
-- Listen 0.0.0.0:1025, AUTH PLAIN/LOGIN, one username/password from config (hashed password).
+### 3.1 SMTP server (port 1035)
+- Listen 0.0.0.0:1035, AUTH PLAIN/LOGIN, one username/password from config (hashed password).
 - On DATA: parse MIME (From, Subject, text/html body, headers like List-Unsubscribe, Message-ID), read recipients from RCPT TO.
 - Store message once (`messages`), one row per recipient (`queue`). Reply `250` only after DB commit.
 - Reject with 4xx if queue is full (max configurable), 5xx for bad auth/invalid syntax.
@@ -76,7 +76,7 @@ migrations/  tests/  AGENTS.md  .agents/skills/resend-relay/SKILL.md
 ```
 
 ## 9. Acceptance
-- MailWizz delivery server test passes with auth on 1025.
+- MailWizz delivery server test passes with auth on 1035.
 - 120 queued recipients => 3 ticks, 50/50/20, accounts rotate A,B,A...
 - Invalid addresses never reach Resend.
 - Restart mid-batch causes no duplicates and no lost items.
