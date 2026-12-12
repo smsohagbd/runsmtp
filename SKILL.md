@@ -1,0 +1,59 @@
+---
+name: resend-relay
+description: Use when working on this Rust SMTP-to-Resend-Broadcast relay (SMTP intake, queue, Stalwart verification, Resend account rotation, scheduler). Read this instead of scanning the whole repo.
+---
+# resend-relay skill
+
+## Read order (stop when you have enough)
+1. This file. 2. `REQUIREMENTS.md` only for the section you touch. 3. Only the module file named below.
+
+## Module map
+| Task | File |
+|---|---|
+| App state, shared clock | src/lib.rs |
+| Config + env overrides | src/config.rs, config.example.toml |
+| SMTP auth/DATA/parse | src/smtp/ |
+| Queue/status transitions | src/queue.rs, migrations/ |
+| Stalwart check | src/verifier.rs |
+| Resend HTTP calls | src/resend/client.rs |
+| Account rotation/cooldown | src/resend/accounts.rs |
+| 60s batch cycle | src/scheduler.rs |
+| Admin API + dashboard | src/admin.rs |
+| Admin login/sessions | src/auth.rs |
+| DB settings (verifier toggle) | src/settings.rs |
+| Secret encryption | src/crypto.rs |
+| Mock-based tests | tests/ |
+| One-email live demo | src/demo.rs, tests/cycle_e2e.rs |
+
+## Invariants
+- Batch <=50 (default 20), same content_hash, one Resend account per tick, round-robin, skip cooldown. Queue is unlimited (`queue.max_size = 0`).
+- SQLite runs one connection (WAL + 30s busy timeout + synchronous NORMAL) so writers queue in-process and `database is locked` cannot happen. Dashboard edits that omit `api_key` keep the saved (encrypted) key.
+- All scheduler runs go through `tick`, which holds `AppState.tick_lock`, so dashboard-triggered ticks and the 60s loop never overlap.
+- Item status: pending -> verifying -> (invalid | contact_added) -> broadcast_created -> sent | failed.
+- Batch status: creating -> sending -> sent -> cleaned, or failed.
+- Cleanup contacts only after broadcast is sent. Persist batch_id before any API call; broadcasts use `Idempotency-Key: relay-batch-<id>` and contacts `contact-<email>`.
+- A new batch for an account only starts when that account has no creating/sending/sent batch; segment is cleared first.
+- Invalid = definitive verifier answer only; network errors retry up to `verifier.max_attempts`, then failed.
+- Verifier can be turned off in the dashboard; off means every recipient is accepted as valid. Its url/user/password/paths live in the `settings` table, seeded from config and re-read every tick.
+- Admin login is DB-backed and fixed by the code (`auth::ensure_default_admin` re-applies it each startup), with session cookie `relay_session`; `admin.token` is an optional machine-token fallback. Credentials are in `setup.md`.
+- SMTP username/password are DB settings too (password stored as an argon2 hash, changed from the dashboard, checked per AUTH so no restart). Empty hash = all AUTH rejected.
+- Encryption key: explicit `security.encryption_key`, else auto-generated into `security.key_file` (`relay.key`, gitignored) on first run — no CLI step needed.
+- Each account has own api_key + segment_id. Never log secrets.
+- SMTP replies 250 only after DB commit.
+
+## Verifier warning
+Stalwart path `/account/Management/CustomComponent/LiveDelivery` is a WebUI route. The real API call is still unconfirmed (need Copy-as-cURL from the user).
+`verifier.url` supports `{email}`; the verdict is mapped by `verifier.valid_path` (dotted JSON path, true/valid-word = deliverable) plus optional `invalid_path` flag (true = definitive invalid) or `valid_status`/`invalid_status`. Never guess a new endpoint shape.
+
+## Settings
+`cargo run` alone is enough: SQLite owns admin users/sessions, SMTP login, verifier settings and accounts; config.toml is optional bootstrap (env overrides all keys). Open `/` on admin.bind, create the admin account on first visit, then set the MailWizz SMTP username/password, Stalwart verifier and Resend accounts from the dashboard. `resend-relay hash-password`/`gen-key` exist only for advanced/import use.
+
+## Commands
+`cargo fmt && cargo clippy --all-targets -- -D warnings && cargo test` before finishing. Use wiremock for Resend/Stalwart; never call real APIs in tests.
+`cargo run -- demo` sends one email through the real SMTP server into mock Stalwart + mock Resend and prints every stage until the batch is `cleaned`. `cargo test --test cycle_e2e -- --nocapture` runs the same circle as a test. The dashboard's "Send test email" instead queues one real item and runs a tick, so it hits the configured Resend account.
+
+## When unsure
+Check official Resend docs for endpoint/limits; ask the user for the Stalwart verify endpoint format rather than guessing.
+
+## Update rule
+After changing architecture, status names, config keys or endpoints, update this file and REQUIREMENTS.md (keep under 80 lines).

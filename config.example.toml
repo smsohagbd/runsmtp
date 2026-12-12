@@ -1,0 +1,69 @@
+# Bootstrap config. Everything can also be set from the admin dashboard.
+# Open http://127.0.0.1:8080 after `cargo run`; the first visit creates the
+# admin login, then SMTP login, Stalwart verifier and Resend accounts are
+# all managed there. Env overrides: SMTP_BIND, SMTP_USERNAME,
+# SMTP_PASSWORD_HASH, QUEUE_MAX_SIZE, BATCH_SIZE, BATCH_INTERVAL_SECS,
+# DB_PATH, ADMIN_BIND, ADMIN_TOKEN, VERIFIER_URL, VERIFIER_METHOD,
+# VERIFIER_USERNAME, VERIFIER_PASSWORD, VERIFIER_VALID_PATH,
+# VERIFIER_INVALID_PATH, RESEND_BASE_URL, RESEND_MIN_INTERVAL_MS,
+# ENCRYPTION_KEY, ENCRYPTION_KEY_FILE, LOG_LEVEL.
+
+[smtp]
+bind = "0.0.0.0:1025"
+# Seed values only. The real MailWizz login is set in the dashboard and stored
+# (password hashed with argon2) in SQLite. Leave password_hash empty to be
+# forced through the dashboard setup.
+username = "mailwizz"
+password_hash = ""
+
+[queue]
+# 0 = unlimited queue. Any positive value caps pending+verifying items.
+max_size = 0
+
+[batch]
+# Max recipients per Resend broadcast/segment (Resend allows up to 50).
+size = 20
+interval_secs = 60
+
+[db]
+path = "relay.db"
+
+[admin]
+bind = "127.0.0.1:8080"
+# Optional machine token for scripts. The dashboard uses its own login account,
+# created on first visit (open http://127.0.0.1:8080).
+token = ""
+
+[verifier]
+# Seed only. Edit in the dashboard: endpoint, method, username, password,
+# JSON mapping and the on/off toggle. {email} is replaced with the
+# percent-encoded recipient address.
+url = ""
+method = "POST"
+# username = "verifier"
+# password = ""
+timeout_secs = 10
+concurrency = 10
+max_attempts = 5
+# Dotted JSON path whose value means the address is deliverable.
+valid_path = "valid"
+# Optional second path that flags a definitive invalid address.
+# invalid_path = "invalid"
+# Optional status-code mapping instead of JSON paths.
+# valid_status = 200
+# invalid_status = 404
+
+[resend]
+base_url = "https://api.resend.com"
+min_interval_ms = 500
+inject_unsubscribe = true
+
+[security]
+# Leave both empty: a random key is generated on first run and saved to
+# key_file (chmod 600 where supported). Set encryption_key only to import an
+# existing key (base64 or hex).
+encryption_key = ""
+key_file = "relay.key"
+
+[log]
+level = "info"

@@ -1,0 +1,570 @@
+use std::{sync::Arc, time::Duration};
+
+use anyhow::Result;
+use futures::StreamExt;
+use sqlx::SqlitePool;
+use tracing::{debug, info, warn};
+
+use crate::{
+    queue::{self, BatchSpec, QueueItem},
+    resend::{
+        accounts::{self, Account},
+        client::{ensure_unsubscribe, BroadcastRequest, ResendClient},
+    },
+    settings,
+    verifier::{Verdict, Verifier},
+    AppState,
+};
+
+pub async fn run(state: Arc<AppState>) {
+    let interval = Duration::from_secs(state.cfg.batch.interval_secs.max(1));
+    let mut ticker = tokio::time::interval(interval);
+    ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+
+    loop {
+        ticker.tick().await;
+        if let Err(error) = tick(&state).await {
+            tracing::error!(error = %error, "scheduler tick failed");
+        }
+    }
+}
+
+pub async fn tick(state: &Arc<AppState>) -> Result<()> {
+    let _guard = state.tick_lock.lock().await;
+    tick_inner(state).await
+}
+
+async fn tick_inner(state: &Arc<AppState>) -> Result<()> {
+    poll_broadcasts(state).await?;
+    cleanup_sent_batches(state).await?;
+    dispatch(state).await?;
+    Ok(())
+}
+
+pub async fn recover(pool: &SqlitePool) -> Result<()> {
+    let now = crate::now();
+    let mut tx = pool.begin().await?;
+
+    let creating: Vec<(i64,)> = sqlx::query_as("SELECT id FROM batches WHERE status = 'creating'")
+        .fetch_all(&mut *tx)
+        .await?;
+
+    for (batch_id,) in &creating {
+        sqlx::query(
+            "UPDATE queue
+             SET status = 'pending', batch_id = NULL, resend_contact_id = NULL, updated_at = ?
+             WHERE batch_id = ? AND status IN ('verifying', 'contact_added')",
+        )
+        .bind(now)
+        .bind(batch_id)
+        .execute(&mut *tx)
+        .await?;
+    }
+
+    let interrupted = sqlx::query(
+        "UPDATE batches
+         SET status = 'failed', error = 'interrupted by restart', updated_at = ?
+         WHERE status = 'creating'",
+    )
+    .bind(now)
+    .execute(&mut *tx)
+    .await?;
+
+    let verifying = sqlx::query(
+        "UPDATE queue SET status = 'pending', batch_id = NULL, updated_at = ?
+         WHERE status = 'verifying'",
+    )
+    .bind(now)
+    .execute(&mut *tx)
+    .await?;
+
+    tx.commit().await?;
+
+    if interrupted.rows_affected() > 0 || verifying.rows_affected() > 0 {
+        warn!(
+            batches = interrupted.rows_affected(),
+            items = verifying.rows_affected(),
+            "recovered interrupted batch state after restart"
+        );
+    }
+
+    Ok(())
+}
+
+async fn poll_broadcasts(state: &Arc<AppState>) -> Result<()> {
+    let rows = sqlx::query_as::<_, (i64, i64, String)>(
+        "SELECT id, account_id, broadcast_id
+         FROM batches
+         WHERE status = 'sending' AND broadcast_id IS NOT NULL",
+    )
+    .fetch_all(&state.pool)
+    .await?;
+
+    for (batch_id, account_id, broadcast_id) in rows {
+        let Some(account) = accounts::get(&state.pool, account_id).await? else {
+            warn!(batch_id, account_id, "batch references a missing account");
+            continue;
+        };
+        let client = match build_client(state, &account) {
+            Ok(client) => client,
+            Err(error) => {
+                warn!(batch_id, error = %error, "cannot decrypt account api key");
+                continue;
+            }
+        };
+
+        match client.broadcast_status(&broadcast_id).await {
+            Ok(status) if status == "sent" => {
+                finalize_batch(&state.pool, batch_id).await?;
+                info!(batch_id, %broadcast_id, "broadcast sent");
+            }
+            Ok(status) if status == "failed" || status == "canceled" => {
+                fail_batch(&state.pool, batch_id, &format!("broadcast {status}")).await?;
+                warn!(batch_id, %broadcast_id, %status, "broadcast failed");
+            }
+            Ok(status) => {
+                debug!(batch_id, %broadcast_id, %status, "broadcast still in progress");
+            }
+            Err(error) => {
+                if error.needs_cooldown() {
+                    accounts::set_cooldown(&state.pool, account_id, 600, "poll broadcast").await?;
+                }
+                warn!(batch_id, error = %error, "broadcast status poll failed");
+            }
+        }
+    }
+
+    Ok(())
+}
+
+async fn cleanup_sent_batches(state: &Arc<AppState>) -> Result<()> {
+    let rows =
+        sqlx::query_as::<_, (i64, i64)>("SELECT id, account_id FROM batches WHERE status = 'sent'")
+            .fetch_all(&state.pool)
+            .await?;
+
+    for (batch_id, account_id) in rows {
+        let Some(account) = accounts::get(&state.pool, account_id).await? else {
+            continue;
+        };
+        let client = match build_client(state, &account) {
+            Ok(client) => client,
+            Err(_) => continue,
+        };
+
+        let contacts = sqlx::query_as::<_, (i64, Option<String>)>(
+            "SELECT id, resend_contact_id FROM queue WHERE batch_id = ? AND status = 'sent'",
+        )
+        .bind(batch_id)
+        .fetch_all(&state.pool)
+        .await?;
+
+        let mut cleaned = true;
+        for (_, contact_id) in contacts {
+            let Some(contact_id) = contact_id else {
+                continue;
+            };
+            if let Err(error) = client.remove_from_segment(&contact_id).await {
+                if error.needs_cooldown() {
+                    accounts::set_cooldown(&state.pool, account_id, 600, "cleanup contacts")
+                        .await?;
+                    cleaned = false;
+                    break;
+                }
+                warn!(batch_id, %contact_id, error = %error, "removing contact from segment failed");
+                cleaned = false;
+                continue;
+            }
+            if let Err(error) = client.delete_contact(&contact_id).await {
+                warn!(batch_id, %contact_id, error = %error, "deleting contact failed");
+                cleaned = false;
+            }
+        }
+
+        if cleaned {
+            sqlx::query("UPDATE batches SET status = 'cleaned', updated_at = ? WHERE id = ?")
+                .bind(crate::now())
+                .bind(batch_id)
+                .execute(&state.pool)
+                .await?;
+            debug!(batch_id, "batch contacts cleaned up");
+        }
+    }
+
+    Ok(())
+}
+
+async fn dispatch(state: &Arc<AppState>) -> Result<()> {
+    let Some(spec) = queue::next_batch(&state.pool, state.cfg.batch.size).await? else {
+        return Ok(());
+    };
+
+    let Some(account) = accounts::next_enabled(&state.pool).await? else {
+        warn!("no enabled resend account, batch not dispatched");
+        return Ok(());
+    };
+
+    if has_open_batch(&state.pool, account.id).await? {
+        debug!(
+            account_id = account.id,
+            "account still has an open batch, waiting"
+        );
+        return Ok(());
+    }
+
+    let verifier_runtime =
+        settings::verifier_runtime(&state.pool, &state.enc_key, &state.cfg.verifier).await?;
+    if verifier_runtime.enabled && verifier_runtime.cfg.url.trim().is_empty() {
+        warn!("verifier is enabled but its URL is empty; configure it in the dashboard");
+        return Ok(());
+    }
+
+    let client = build_client(state, &account)?;
+
+    if let Err(error) = client.clear_segment().await {
+        warn!(account_id = account.id, error = %error, "segment pre-clean failed");
+        if error.needs_cooldown() {
+            accounts::set_cooldown(&state.pool, account.id, 600, "segment pre-clean").await?;
+            return Ok(());
+        }
+    }
+
+    let batch_id = create_batch(state, &account, &spec).await?;
+    let content = load_content(&state.pool, spec.items[0].message_id).await?;
+
+    let verifier = if verifier_runtime.enabled {
+        Some(Verifier::new(&verifier_runtime.cfg)?)
+    } else {
+        debug!("verifier disabled, accepting every recipient in this batch");
+        None
+    };
+    let concurrency = verifier_runtime.cfg.concurrency.max(1);
+    let checks: Vec<(QueueItem, Verdict)> = match &verifier {
+        Some(verifier) => {
+            futures::stream::iter(spec.items.iter().cloned())
+                .map(|item| {
+                    let verifier = verifier.clone();
+                    async move {
+                        let verdict = verifier.check(&item.email).await;
+                        (item, verdict)
+                    }
+                })
+                .buffer_unordered(concurrency)
+                .collect()
+                .await
+        }
+        None => spec
+            .items
+            .iter()
+            .cloned()
+            .map(|item| (item, Verdict::Valid))
+            .collect(),
+    };
+
+    let now = crate::now();
+    let mut added = 0i64;
+    let mut paused = false;
+
+    for (item, verdict) in checks {
+        match verdict {
+            Verdict::Invalid => {
+                sqlx::query(
+                    "UPDATE queue SET status = 'invalid', error = 'verifier: invalid', updated_at = ?
+                     WHERE id = ?",
+                )
+                .bind(now)
+                .bind(item.id)
+                .execute(&state.pool)
+                .await?;
+            }
+            Verdict::Retry => {
+                let attempts = item.attempts + 1;
+                let status = if attempts >= verifier_runtime.cfg.max_attempts {
+                    "failed"
+                } else {
+                    "pending"
+                };
+                sqlx::query(
+                    "UPDATE queue
+                     SET status = ?, attempts = ?, batch_id = NULL,
+                         error = 'verifier: retryable error', updated_at = ?
+                     WHERE id = ?",
+                )
+                .bind(status)
+                .bind(attempts)
+                .bind(now)
+                .bind(item.id)
+                .execute(&state.pool)
+                .await?;
+            }
+            Verdict::Valid => {
+                if paused {
+                    release_item(&state.pool, item.id, "account cooling down", now).await?;
+                    continue;
+                }
+
+                let contact = match client.create_contact(&item.email).await {
+                    Ok(contact_id) => client.add_to_segment(&contact_id).await.map(|_| contact_id),
+                    Err(error) => Err(error),
+                };
+
+                match contact {
+                    Ok(contact_id) => {
+                        sqlx::query(
+                            "UPDATE queue
+                             SET status = 'contact_added', resend_contact_id = ?, updated_at = ?
+                             WHERE id = ?",
+                        )
+                        .bind(&contact_id)
+                        .bind(now)
+                        .bind(item.id)
+                        .execute(&state.pool)
+                        .await?;
+                        added += 1;
+                    }
+                    Err(error) => {
+                        if error.needs_cooldown() {
+                            accounts::set_cooldown(&state.pool, account.id, 600, "create contact")
+                                .await?;
+                            paused = true;
+                        }
+                        warn!(email = %item.email, error = %error, "adding contact to resend failed");
+                        release_item(&state.pool, item.id, &error.to_string(), now).await?;
+                    }
+                }
+            }
+        }
+    }
+
+    if added == 0 {
+        fail_batch(&state.pool, batch_id, "no valid recipients").await?;
+        warn!(batch_id, "batch had no valid recipients");
+        return Ok(());
+    }
+
+    if added < 5 {
+        warn!(
+            batch_id,
+            added, "small batch: content may be personalized per recipient"
+        );
+    }
+
+    let (html, text) = if state.cfg.resend.inject_unsubscribe {
+        ensure_unsubscribe(&content.html, &content.text)
+    } else {
+        (content.html.clone(), content.text.clone())
+    };
+    let html = if html.trim().is_empty() {
+        format!("<pre>{}</pre>", escape_html(&content.text))
+    } else {
+        html
+    };
+
+    let idempotency = format!("relay-batch-{batch_id}");
+    let broadcast_name = format!(
+        "Resend Relay - batch {batch_id} - {}",
+        truncate(&content.subject, 90)
+    );
+    match client
+        .create_broadcast(BroadcastRequest {
+            name: &broadcast_name,
+            from: &account.from_address,
+            subject: &content.subject,
+            html: &html,
+            text: &text,
+            reply_to: account.reply_to.as_deref(),
+            idempotency: &idempotency,
+        })
+        .await
+    {
+        Ok(broadcast_id) => {
+            let mut tx = state.pool.begin().await?;
+            sqlx::query(
+                "UPDATE batches SET broadcast_id = ?, status = 'sending', updated_at = ? WHERE id = ?",
+            )
+            .bind(&broadcast_id)
+            .bind(now)
+            .bind(batch_id)
+            .execute(&mut *tx)
+            .await?;
+            sqlx::query(
+                "UPDATE queue
+                 SET status = 'broadcast_created', broadcast_id = ?, updated_at = ?
+                 WHERE batch_id = ? AND status = 'contact_added'",
+            )
+            .bind(&broadcast_id)
+            .bind(now)
+            .bind(batch_id)
+            .execute(&mut *tx)
+            .await?;
+            tx.commit().await?;
+
+            accounts::mark_used(&state.pool, account.id).await?;
+            info!(
+                batch_id,
+                %broadcast_id,
+                account_id = account.id,
+                recipients = added,
+                "broadcast created"
+            );
+        }
+        Err(error) => {
+            if error.needs_cooldown() {
+                accounts::set_cooldown(&state.pool, account.id, 600, "create broadcast").await?;
+            }
+            fail_batch(&state.pool, batch_id, &error.to_string()).await?;
+            sqlx::query(
+                "UPDATE queue SET status = 'failed', error = ?, updated_at = ?
+                 WHERE batch_id = ? AND status = 'contact_added'",
+            )
+            .bind(error.to_string())
+            .bind(now)
+            .bind(batch_id)
+            .execute(&state.pool)
+            .await?;
+            warn!(batch_id, error = %error, "broadcast creation failed");
+        }
+    }
+
+    Ok(())
+}
+
+struct Content {
+    subject: String,
+    html: String,
+    text: String,
+}
+
+async fn load_content(pool: &SqlitePool, message_id: i64) -> Result<Content> {
+    let row = sqlx::query_as::<_, (String, Option<String>, Option<String>)>(
+        "SELECT subject, html, text FROM messages WHERE id = ?",
+    )
+    .bind(message_id)
+    .fetch_one(pool)
+    .await?;
+
+    Ok(Content {
+        subject: row.0,
+        html: row.1.unwrap_or_default(),
+        text: row.2.unwrap_or_default(),
+    })
+}
+
+fn build_client(state: &Arc<AppState>, account: &Account) -> Result<ResendClient> {
+    let api_key = accounts::api_key(account, &state.enc_key)?;
+    Ok(ResendClient::new(
+        &state.cfg.resend,
+        &state.http,
+        api_key,
+        account.segment_id.clone(),
+    ))
+}
+
+async fn has_open_batch(pool: &SqlitePool, account_id: i64) -> Result<bool> {
+    let count: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM batches
+         WHERE account_id = ? AND status IN ('creating', 'sending', 'sent')",
+    )
+    .bind(account_id)
+    .fetch_one(pool)
+    .await?;
+    Ok(count > 0)
+}
+
+async fn create_batch(state: &Arc<AppState>, account: &Account, spec: &BatchSpec) -> Result<i64> {
+    let now = crate::now();
+    let mut tx = state.pool.begin().await?;
+
+    let result = sqlx::query(
+        "INSERT INTO batches (content_hash, account_id, status, created_at, updated_at)
+         VALUES (?, ?, 'creating', ?, ?)",
+    )
+    .bind(&spec.content_hash)
+    .bind(account.id)
+    .bind(now)
+    .bind(now)
+    .execute(&mut *tx)
+    .await?;
+    let batch_id = result.last_insert_rowid();
+
+    for item in &spec.items {
+        sqlx::query(
+            "UPDATE queue
+             SET status = 'verifying', batch_id = ?, resend_account_id = ?, updated_at = ?
+             WHERE id = ?",
+        )
+        .bind(batch_id)
+        .bind(account.id)
+        .bind(now)
+        .bind(item.id)
+        .execute(&mut *tx)
+        .await?;
+    }
+
+    tx.commit().await?;
+    debug!(
+        batch_id,
+        account_id = account.id,
+        size = spec.items.len(),
+        "batch claimed"
+    );
+    Ok(batch_id)
+}
+
+async fn release_item(pool: &SqlitePool, item_id: i64, error: &str, now: i64) -> Result<()> {
+    sqlx::query(
+        "UPDATE queue SET status = 'pending', batch_id = NULL, error = ?, updated_at = ?
+         WHERE id = ?",
+    )
+    .bind(error)
+    .bind(now)
+    .bind(item_id)
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+async fn finalize_batch(pool: &SqlitePool, batch_id: i64) -> Result<()> {
+    let now = crate::now();
+    let mut tx = pool.begin().await?;
+    sqlx::query(
+        "UPDATE queue SET status = 'sent', updated_at = ?
+         WHERE batch_id = ? AND status = 'broadcast_created'",
+    )
+    .bind(now)
+    .bind(batch_id)
+    .execute(&mut *tx)
+    .await?;
+    sqlx::query("UPDATE batches SET status = 'sent', updated_at = ? WHERE id = ?")
+        .bind(now)
+        .bind(batch_id)
+        .execute(&mut *tx)
+        .await?;
+    tx.commit().await?;
+    Ok(())
+}
+
+async fn fail_batch(pool: &SqlitePool, batch_id: i64, reason: &str) -> Result<()> {
+    sqlx::query("UPDATE batches SET status = 'failed', error = ?, updated_at = ? WHERE id = ?")
+        .bind(reason)
+        .bind(crate::now())
+        .bind(batch_id)
+        .execute(pool)
+        .await?;
+    Ok(())
+}
+
+fn escape_html(value: &str) -> String {
+    value
+        .replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+}
+
+fn truncate(value: &str, max: usize) -> String {
+    let mut out: String = value.chars().take(max).collect();
+    if value.chars().count() > max {
+        out.push_str("...");
+    }
+    out
+}

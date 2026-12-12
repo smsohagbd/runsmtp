@@ -1,0 +1,114 @@
+# Setup — Resend Relay
+
+Kono CLI secret banate hobe na. Shudhu run koro, tarpor browser theke sob setup.
+
+## 1. Prerequisites
+- Rust toolchain (`rustc`, `cargo`) install thakte hobe.
+- Windows e MSVC/GNU linker thakte hobe (`rustup default stable-msvc` ba `stable-gnu` + gcc).
+- MailWizz ak jaygay theke SMTP connect korte parbe (same machine ba LAN).
+
+## 2. Run
+Project folder e:
+
+```powershell
+cargo run
+```
+
+`config.toml` na thakleo cholbe (default: SMTP `0.0.0.0:1025`, admin `127.0.0.1:8080`, DB `relay.db`).
+Prothom run e `relay.key` nijei create hoy (secrets encrypt korar jonno, gitignored).
+
+## 3. Admin login (fixed)
+Browser e kholo:
+
+```
+http://127.0.0.1:8080
+```
+
+| Field | Value |
+|---|---|
+| Username | `smsohag` |
+| Password | `SOhag999@#` |
+
+Ei account code e fixed — prottek startup e abar set hoy, tai login always kaj korbe.
+(Poralekha: code e hardcoded credential, tai public server e expose korio na.)
+
+## 4. Dashboard theke setup
+Login korar por nicher card gulо fill koro:
+
+1. **SMTP intake**
+   - `MailWizz username` (e.g. `mailwizz`)
+   - `MailWizz password` (nijer moto, min 6 char)
+   - Save → sathe sathe apply (restart lagbe na). Password argon2 hash hoye DB te thake.
+
+2. **Stalwart verifier**
+   - `Endpoint URL`: Stalwart er verify endpoint, e.g. `http://stalwart:8080/api/verify/{email}`
+   - Method, Username, Password, `Valid JSON path`, optional `Invalid flag path`
+   - `Verify addresses with Stalwart` checkbox = on/off
+   - Save → `Test verifier` e ekta email diye verdict dekho (`valid` / `invalid` / `retry`)
+   - Off korle kono verification hobe na, sob recipient valid dhora hobe.
+
+3. **Resend accounts**
+   - Name, full-access API key (`re_...`), Segment ID, From address, optional Reply-to
+   - Add → table theke `test` button e key + segment validate koro
+
+4. **Send test email**
+   - Recipient address likhe `Send` chapao
+   - Eta apnar configured Resend account + segment diye **asol email** pathay (same path jasob MailWizz mail jay)
+   - Result e queue/broadcast status dekhabe. Broadcast fully sent hole Queue table e `sent`/`cleaned` dekhbe.
+
+## 5. MailWizz delivery server
+- Host: ei machine er IP (same machine hole `127.0.0.1`)
+- Port: `1025`
+- Username / Password: dashboard er SMTP intake e ja set korle
+- Encryption: none (TLS nei)
+- Test connection → `250` asha uchit
+
+## 6. Queue dekha / control
+Dashboard e:
+- **Queue** stats: pending / invalid / contact_added / broadcast_created / sent / failed
+- **Batches** table: broadcast id, status, error
+- `Retry failed items` — failed item gulo abar queue te
+
+## 7. Useful commands
+```powershell
+cargo run -- demo                 # offline one-email circle (mock Resend/Stalwart, no real send)
+cargo test                        # 17 tests
+cargo test --test cycle_e2e -- --nocapture
+cargo fmt; cargo clippy --all-targets -- -D warnings
+```
+
+## 8. Files / data
+- `relay.db` — queue (unlimited), accounts, settings, admin login (SQLite)
+- `relay.key` — encryption key (auto-generated, gitignored)
+- `config.toml` — optional bootstrap. `batch.size = 20`, `queue.max_size = 0` (unlimited).
+- Restart korleo login, SMTP login, verifier settings, accounts sob thake.
+- Account `edit` korle API key field khali rakhle purono key tai thake (replace korte chaile notun key dao).
+
+## 9. Stalwart endpoint khuje ber korar niyom
+Stalwart UI te verify korte giye browser er DevTools → Network → request ta **Copy as cURL** koro.
+`{email}` placeholder diye dashboard e URL ta boshাও, ar response onujayi `valid_path` set koro.
+
+## 10. VPS deploy (one command)
+Ubuntu / Debian / RHEL / Alma / Rocky te:
+
+```bash
+sudo bash deploy.sh
+```
+
+Script ta:
+- Rust + build dependency install kore (na thakle)
+- release binary build kore `/opt/resend-relay/resend-relay` e install kore
+- first run e `config.toml` banay (dashboard `0.0.0.0:8080`)
+- `resend-relay.service` systemd unit likhe enable + start kore
+
+Update korte chaile abar `sudo bash deploy.sh` — binary rebuild + restart hobe, kintu
+`/opt/resend-relay/relay.db`, `relay.key`, `config.toml` **delete/overwrite hobe na**.
+DB na thakle app nijei notun banay; thakle purono data thake.
+
+```bash
+systemctl status resend-relay
+journalctl -u resend-relay -f
+```
+
+Firewall / provider security group e port `1025` (SMTP) ar `8080` (dashboard) open koro.
+Dashboard login: `smsohag` / `SOhag999@#`.

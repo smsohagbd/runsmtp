@@ -1,0 +1,8 @@
+/target
+/config.toml
+/relay.key
+/.commandcode
+/da.txt
+*.db
+*.db-shm
+*.db-wal
