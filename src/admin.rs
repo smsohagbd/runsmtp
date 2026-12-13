@@ -59,6 +59,7 @@ fn router(state: Arc<AppState>) -> Router {
         .route("/test/send", post(send_test))
         .route("/tracking/summary", get(tracking_summary))
         .route("/tracking/contacts", get(tracking_contacts))
+        .route("/tracking/sync", post(sync_tracking))
         .route_layer(middleware::from_fn_with_state(state.clone(), require_auth));
 
     Router::new()
@@ -746,6 +747,13 @@ async fn tracking_contacts(
     ))
 }
 
+async fn sync_tracking(State(state): State<Arc<AppState>>) -> Result<Json<Value>, ApiError> {
+    let (batches, events) = tracking::sync_recent(&state, 500)
+        .await
+        .map_err(ApiError::internal)?;
+    Ok(Json(json!({ "batches": batches, "events": events })))
+}
+
 async fn resend_webhook(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
@@ -829,6 +837,7 @@ async fn resend_webhook(
                 link,
                 subject,
                 occurred_at,
+                count: 1,
             },
         )
         .await

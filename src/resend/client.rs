@@ -303,6 +303,24 @@ impl ResendClient {
             .unwrap_or("unknown")
             .to_string())
     }
+
+    pub async fn broadcast_recipients(
+        &self,
+        broadcast_id: &str,
+        kind: &str,
+        after: Option<&str>,
+    ) -> Result<Value, ResendError> {
+        let mut path = format!(
+            "/broadcasts/{}/recipients?type={}&limit=100",
+            encode(broadcast_id),
+            encode(kind)
+        );
+        if let Some(after) = after {
+            path.push_str("&after=");
+            path.push_str(&encode(after));
+        }
+        self.send(reqwest::Method::GET, &path, None, None).await
+    }
 }
 
 fn encode(value: &str) -> String {

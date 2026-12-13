@@ -66,6 +66,7 @@ Login korar por nicher card gulо fill koro:
    - Resend Dashboard → **Webhooks** → endpoint add: `https://<relay-public-url>/webhooks/resend`, events select `email.opened` ar `email.clicked`.
    - Signing secret ta `config.toml` er `[resend] webhook_secret = "whsec_..."` e din (ba `RESEND_WEBHOOK_SECRET` env).
    - Dashboard → **Tracking** page e Daily/Weekly/Monthly stats ar kon kon contact open/click koreche dekhbe. Click na thakle links column e **no link**.
+   - **Purono (webhook setup er age) sent broadcast gular data**: app startup e Resend API theke auto-backfill kore; Tracking page er **Sync from Resend** button diye manually o sync korte parbe. Backfilled event gular date = broadcast sent time.
    - Webhook URL publicly reachable hote hobe; HTTPS er jonno reverse proxy (Caddy/Nginx) use koro.
 
 ## 5. MailWizz delivery server
@@ -85,7 +86,7 @@ Dashboard e alada **Queue** ar **Log** section, duitatei page per 20 items:
 ## 7. Useful commands
 ```powershell
 cargo run -- demo                 # offline one-email circle (mock Resend/Stalwart, no real send)
-cargo test                        # 23 tests
+cargo test                        # 24 tests
 cargo test --test cycle_e2e -- --nocapture
 cargo fmt; cargo clippy --all-targets -- -D warnings
 ```

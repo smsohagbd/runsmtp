@@ -105,6 +105,18 @@ async fn serve(args: Vec<String>) -> Result<()> {
         resend_relay::retention::run(retention_state).await;
     });
 
+    let tracking_state = state.clone();
+    tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_secs(5)).await;
+        match resend_relay::tracking::sync_recent(&tracking_state, 200).await {
+            Ok((batches, events)) if batches > 0 => {
+                tracing::info!(batches, events, "backfilled tracking from Resend")
+            }
+            Ok(_) => {}
+            Err(error) => tracing::warn!(error = %error, "tracking backfill failed"),
+        }
+    });
+
     admin::serve(state).await?;
     Ok(())
 }

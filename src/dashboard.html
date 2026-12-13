@@ -136,7 +136,11 @@
 
     <section class="page" id="page-tracking">
       <h1>Tracking</h1>
-      <p class="muted" style="margin:0">Open/click events arrive from Resend webhooks. Enable open/click tracking for the sending domain in Resend, and point its webhook at <code>/webhooks/resend</code>.</p>
+      <p class="muted" style="margin:0">Open/click events arrive from Resend webhooks. Enable open/click tracking for the sending domain in Resend, and point its webhook at <code>/webhooks/resend</code>. Already-sent broadcasts are backfilled from Resend on startup (and with the button below).</p>
+      <div class="row" style="margin-top:10px">
+        <button id="syncTrackingBtn" onclick="syncTracking()">Sync from Resend</button>
+        <span id="syncMsg" class="muted"></span>
+      </div>
       <div class="tabs" id="trackingTabs" style="margin-top:14px">
         <button class="active" data-range="daily" onclick="setTrackingRange('daily')">Daily</button>
         <button data-range="weekly" onclick="setTrackingRange('weekly')">Weekly</button>
@@ -421,6 +425,25 @@ function setTrackingRange(range) {
 function trackingPage(delta) {
   trackingPageNo = Math.max(1, trackingPageNo + delta);
   loadTracking().catch(fail);
+}
+
+async function syncTracking() {
+  clearError();
+  const buttonElement = $('syncTrackingBtn');
+  buttonElement.disabled = true;
+  $('syncMsg').textContent = 'Fetching history from Resend...';
+  $('syncMsg').className = 'muted';
+  try {
+    const result = await api('/tracking/sync', { method: 'POST' });
+    $('syncMsg').textContent = 'Synced ' + result.batches + ' batches · ' + result.events + ' events';
+    $('syncMsg').className = 'ok';
+    loadTracking().catch(fail);
+  } catch (e) {
+    $('syncMsg').textContent = '';
+    fail(e);
+  } finally {
+    buttonElement.disabled = false;
+  }
 }
 
 async function loadAccounts() {

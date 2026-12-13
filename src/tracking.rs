@@ -5,6 +5,8 @@ use serde::Serialize;
 use sha2::Sha256;
 use sqlx::SqlitePool;
 
+use crate::resend::{accounts, client::ResendClient};
+
 type HmacSha256 = Hmac<Sha256>;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -84,13 +86,22 @@ pub struct Event<'a> {
     pub link: Option<&'a str>,
     pub subject: Option<&'a str>,
     pub occurred_at: i64,
+    pub count: i64,
 }
 
 pub async fn record(pool: &SqlitePool, event: &Event<'_>) -> Result<()> {
     sqlx::query(
-        "INSERT OR IGNORE INTO tracking_events
-         (event_id, event_type, email, broadcast_id, link, subject, occurred_at, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+        "INSERT INTO tracking_events
+         (event_id, event_type, email, broadcast_id, link, subject, occurred_at, count, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(event_id) DO UPDATE SET
+           event_type = excluded.event_type,
+           email = excluded.email,
+           broadcast_id = excluded.broadcast_id,
+           link = excluded.link,
+           subject = excluded.subject,
+           occurred_at = excluded.occurred_at,
+           count = excluded.count",
     )
     .bind(event.event_id)
     .bind(event.event_type)
@@ -99,6 +110,7 @@ pub async fn record(pool: &SqlitePool, event: &Event<'_>) -> Result<()> {
     .bind(event.link)
     .bind(event.subject)
     .bind(event.occurred_at)
+    .bind(event.count.max(1))
     .bind(crate::now())
     .execute(pool)
     .await?;
@@ -110,8 +122,8 @@ pub async fn summary(pool: &SqlitePool, range: Range) -> Result<Summary> {
 
     let row: (Option<i64>, Option<i64>, Option<i64>, Option<i64>) = sqlx::query_as(
         "SELECT
-           SUM(CASE WHEN event_type = 'email.opened' THEN 1 ELSE 0 END),
-           SUM(CASE WHEN event_type = 'email.clicked' THEN 1 ELSE 0 END),
+           SUM(CASE WHEN event_type = 'email.opened' THEN count ELSE 0 END),
+           SUM(CASE WHEN event_type = 'email.clicked' THEN count ELSE 0 END),
            COUNT(DISTINCT CASE WHEN event_type = 'email.opened' THEN email END),
            COUNT(DISTINCT CASE WHEN event_type = 'email.clicked' THEN email END)
          FROM tracking_events WHERE occurred_at >= ?",
@@ -123,8 +135,8 @@ pub async fn summary(pool: &SqlitePool, range: Range) -> Result<Summary> {
     let days = sqlx::query_as::<_, (String, i64, i64)>(
         "SELECT
            strftime('%Y-%m-%d', occurred_at, 'unixepoch') AS day,
-           SUM(CASE WHEN event_type = 'email.opened' THEN 1 ELSE 0 END),
-           SUM(CASE WHEN event_type = 'email.clicked' THEN 1 ELSE 0 END)
+           SUM(CASE WHEN event_type = 'email.opened' THEN count ELSE 0 END),
+           SUM(CASE WHEN event_type = 'email.clicked' THEN count ELSE 0 END)
          FROM tracking_events WHERE occurred_at >= ?
          GROUP BY day ORDER BY day",
     )
@@ -170,8 +182,8 @@ pub async fn contacts(
 
     let rows = sqlx::query_as::<_, (String, i64, i64, i64, Option<String>)>(
         "SELECT email,
-                SUM(CASE WHEN event_type = 'email.opened' THEN 1 ELSE 0 END) AS opens,
-                SUM(CASE WHEN event_type = 'email.clicked' THEN 1 ELSE 0 END) AS clicks,
+                SUM(CASE WHEN event_type = 'email.opened' THEN count ELSE 0 END) AS opens,
+                SUM(CASE WHEN event_type = 'email.clicked' THEN count ELSE 0 END) AS clicks,
                 MAX(occurred_at) AS last_event,
                 GROUP_CONCAT(DISTINCT CASE WHEN event_type = 'email.clicked' THEN link END) AS links
          FROM tracking_events
@@ -208,6 +220,178 @@ pub async fn contacts(
         page,
         per_page,
     })
+}
+
+/// Pulls historical opens/clicks for one broadcast from Resend's recipients
+/// endpoint. Safe to re-run: event ids are stable and upserted.
+pub async fn sync_broadcast(
+    pool: &SqlitePool,
+    client: &ResendClient,
+    broadcast_id: &str,
+    occurred_at: i64,
+) -> Result<i64> {
+    let mut stored = 0i64;
+
+    for kind in ["opened", "clicked"] {
+        let mut after: Option<String> = None;
+        loop {
+            let value = client
+                .broadcast_recipients(broadcast_id, kind, after.as_deref())
+                .await?;
+            let Some(rows) = value.get("data").and_then(|v| v.as_array()) else {
+                break;
+            };
+            if rows.is_empty() {
+                break;
+            }
+
+            for row in rows {
+                let email = row
+                    .get("email")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or_default();
+                if email.is_empty() {
+                    continue;
+                }
+                let count = row
+                    .get("count")
+                    .and_then(|v| v.as_i64())
+                    .unwrap_or(1)
+                    .max(1);
+
+                if kind == "opened" {
+                    let event_id = format!("resend:{broadcast_id}:opened:{email}");
+                    record(
+                        pool,
+                        &Event {
+                            event_id: &event_id,
+                            event_type: "email.opened",
+                            email,
+                            broadcast_id: Some(broadcast_id),
+                            link: None,
+                            subject: None,
+                            occurred_at,
+                            count,
+                        },
+                    )
+                    .await?;
+                    stored += 1;
+                    continue;
+                }
+
+                let links = row
+                    .get("clicked_links")
+                    .and_then(|v| v.as_array())
+                    .cloned()
+                    .unwrap_or_default();
+                if links.is_empty() {
+                    let event_id = format!("resend:{broadcast_id}:clicked:{email}");
+                    record(
+                        pool,
+                        &Event {
+                            event_id: &event_id,
+                            event_type: "email.clicked",
+                            email,
+                            broadcast_id: Some(broadcast_id),
+                            link: None,
+                            subject: None,
+                            occurred_at,
+                            count,
+                        },
+                    )
+                    .await?;
+                    stored += 1;
+                    continue;
+                }
+                for link in links {
+                    let url = link.get("url").and_then(|v| v.as_str()).unwrap_or_default();
+                    let clicks = link
+                        .get("clicks")
+                        .and_then(|v| v.as_i64())
+                        .unwrap_or(1)
+                        .max(1);
+                    let event_id = format!("resend:{broadcast_id}:clicked:{email}:{url}");
+                    record(
+                        pool,
+                        &Event {
+                            event_id: &event_id,
+                            event_type: "email.clicked",
+                            email,
+                            broadcast_id: Some(broadcast_id),
+                            link: Some(url),
+                            subject: None,
+                            occurred_at,
+                            count: clicks,
+                        },
+                    )
+                    .await?;
+                    stored += 1;
+                }
+            }
+
+            let has_more = value
+                .get("has_more")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
+            let cursor = rows
+                .last()
+                .and_then(|row| row.get("id"))
+                .and_then(|v| v.as_str())
+                .map(str::to_string);
+            match (has_more, cursor) {
+                (true, Some(cursor)) => after = Some(cursor),
+                _ => break,
+            }
+        }
+    }
+
+    Ok(stored)
+}
+
+/// Backfills tracking for recent sent/cleaned batches that have a broadcast id.
+pub async fn sync_recent(state: &crate::AppState, limit: i64) -> Result<(i64, i64)> {
+    let since = crate::now() - 90 * 86_400;
+    let rows = sqlx::query_as::<_, (String, i64, i64)>(
+        "SELECT broadcast_id, account_id, updated_at FROM batches
+         WHERE broadcast_id IS NOT NULL AND status IN ('sent', 'cleaned') AND updated_at >= ?
+         ORDER BY id DESC LIMIT ?",
+    )
+    .bind(since)
+    .bind(limit)
+    .fetch_all(&state.pool)
+    .await?;
+
+    let mut batches = 0i64;
+    let mut events = 0i64;
+    for (broadcast_id, account_id, occurred_at) in rows {
+        let Some(account) = accounts::get(&state.pool, account_id).await? else {
+            continue;
+        };
+        let api_key = match accounts::api_key(&account, &state.enc_key) {
+            Ok(api_key) => api_key,
+            Err(error) => {
+                tracing::warn!(account_id, error = %error, "skipping broadcast sync");
+                continue;
+            }
+        };
+        let client = ResendClient::new(
+            &state.cfg.resend,
+            &state.http,
+            api_key,
+            account.segment_id.clone(),
+        );
+        match sync_broadcast(&state.pool, &client, &broadcast_id, occurred_at).await {
+            Ok(stored) => {
+                events += stored;
+                batches += 1;
+            }
+            Err(error) => {
+                tracing::warn!(%broadcast_id, error = %error, "broadcast tracking sync failed");
+            }
+        }
+    }
+
+    Ok((batches, events))
 }
 
 /// Verifies a Svix webhook signature (Resend uses Svix headers).
