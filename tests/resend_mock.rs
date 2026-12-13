@@ -11,6 +11,7 @@ fn config(base_url: String) -> ResendConfig {
         base_url,
         min_interval_ms: 0,
         inject_unsubscribe: true,
+        webhook_secret: String::new(),
     }
 }
 

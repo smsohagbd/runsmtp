@@ -10,6 +10,7 @@ pub mod retention;
 pub mod scheduler;
 pub mod settings;
 pub mod smtp;
+pub mod tracking;
 pub mod verifier;
 
 use std::{

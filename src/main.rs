@@ -68,6 +68,11 @@ async fn serve(args: Vec<String>) -> Result<()> {
             cfg.admin.bind
         );
     }
+    if cfg.resend.webhook_secret.trim().is_empty() {
+        tracing::warn!(
+            "Resend webhook secret is not set; /webhooks/resend accepts unsigned events"
+        );
+    }
 
     let http = reqwest::Client::builder()
         .timeout(Duration::from_secs(30))

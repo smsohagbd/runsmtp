@@ -13,7 +13,9 @@ limit, so the relay keeps a small segment alive: it verifies addresses, adds a b
 - Multiple Resend accounts with round-robin rotation, cooldowns and encrypted API keys
 - Contacts are kept after sending (removed from the segment) and pruned in the background: every 2 min the oldest are deleted once an account has more than 500
 - Per-batch broadcast names (`Resend Relay - batch N - <subject>`)
-- Admin dashboard + login (`smsohag`), Send test email button, queue/batch view
+- Admin dashboard + login (`smsohag`) in a sidebar layout: Overview, Queue, Log, Tracking, Accounts, Settings
+- Tracking page from Resend webhooks: daily/weekly/monthly opens & clicks, per-contact links (or "no link")
+- Send test email from the panel; log shows each batch's contact count
 - One-command VPS deploy with systemd (`deploy.sh`), data survives updates
 
 ## Quick start (local)

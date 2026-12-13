@@ -130,6 +130,7 @@ pub struct ResendConfig {
     pub base_url: String,
     pub min_interval_ms: u64,
     pub inject_unsubscribe: bool,
+    pub webhook_secret: String,
 }
 
 impl Default for ResendConfig {
@@ -138,6 +139,7 @@ impl Default for ResendConfig {
             base_url: "https://api.resend.com".to_string(),
             min_interval_ms: 100,
             inject_unsubscribe: true,
+            webhook_secret: String::new(),
         }
     }
 }
@@ -269,6 +271,9 @@ impl Config {
             if let Ok(n) = v.parse() {
                 self.resend.min_interval_ms = n;
             }
+        }
+        if let Ok(v) = std::env::var("RESEND_WEBHOOK_SECRET") {
+            self.resend.webhook_secret = v;
         }
         if let Ok(v) = std::env::var("RETENTION_INTERVAL_SECS") {
             if let Ok(n) = v.parse() {

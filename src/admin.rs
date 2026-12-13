@@ -2,6 +2,7 @@ use std::sync::Arc;
 
 use anyhow::Result;
 use axum::{
+    body::Bytes,
     extract::{Path, Query, Request, State},
     http::{header, HeaderMap, HeaderValue, StatusCode},
     middleware::{self, Next},
@@ -23,6 +24,7 @@ use crate::{
     scheduler, settings,
     settings::VerifierPatch,
     smtp::{self, ParsedMessage},
+    tracking,
     verifier::{Verdict, Verifier},
     AppState,
 };
@@ -55,6 +57,8 @@ fn router(state: Arc<AppState>) -> Router {
         .route("/settings/batch", get(get_batch).put(save_batch))
         .route("/verifier/test", post(test_verifier))
         .route("/test/send", post(send_test))
+        .route("/tracking/summary", get(tracking_summary))
+        .route("/tracking/contacts", get(tracking_contacts))
         .route_layer(middleware::from_fn_with_state(state.clone(), require_auth));
 
     Router::new()
@@ -63,6 +67,7 @@ fn router(state: Arc<AppState>) -> Router {
         .route("/login", get(login_page).post(login_submit))
         .route("/setup", post(setup_submit))
         .route("/logout", post(logout))
+        .route("/webhooks/resend", post(resend_webhook))
         .route("/", get(dashboard_page))
         .merge(protected)
         .with_state(state)
@@ -446,10 +451,12 @@ async fn list_batches(
             Option<String>,
             Option<String>,
             i64,
+            i64,
         ),
     >(
-        "SELECT id, account_id, status, content_hash, broadcast_id, error, created_at
-         FROM batches ORDER BY id DESC LIMIT ? OFFSET ?",
+        "SELECT b.id, b.account_id, b.status, b.content_hash, b.broadcast_id, b.error, b.created_at,
+                (SELECT COUNT(*) FROM queue q WHERE q.batch_id = b.id) AS recipients
+         FROM batches b ORDER BY b.id DESC LIMIT ? OFFSET ?",
     )
     .bind(per_page)
     .bind(offset)
@@ -460,7 +467,16 @@ async fn list_batches(
     let batches: Vec<Value> = rows
         .into_iter()
         .map(
-            |(id, account_id, status, content_hash, broadcast_id, error, created_at)| {
+            |(
+                id,
+                account_id,
+                status,
+                content_hash,
+                broadcast_id,
+                error,
+                created_at,
+                recipients,
+            )| {
                 json!({
                     "id": id,
                     "account_id": account_id,
@@ -469,6 +485,7 @@ async fn list_batches(
                     "broadcast_id": broadcast_id,
                     "error": error,
                     "created_at": created_at,
+                    "recipients": recipients,
                 })
             },
         )
@@ -692,6 +709,144 @@ async fn send_test(
     })))
 }
 
+#[derive(Deserialize)]
+struct TrackingQuery {
+    range: Option<String>,
+    page: Option<i64>,
+    per_page: Option<i64>,
+}
+
+async fn tracking_summary(
+    State(state): State<Arc<AppState>>,
+    Query(query): Query<TrackingQuery>,
+) -> Result<Json<Value>, ApiError> {
+    let range = tracking::Range::parse(query.range.as_deref().unwrap_or("daily"));
+    let summary = tracking::summary(&state.pool, range)
+        .await
+        .map_err(ApiError::internal)?;
+    Ok(Json(
+        serde_json::to_value(summary).map_err(ApiError::internal)?,
+    ))
+}
+
+async fn tracking_contacts(
+    State(state): State<Arc<AppState>>,
+    Query(query): Query<TrackingQuery>,
+) -> Result<Json<Value>, ApiError> {
+    let range = tracking::Range::parse(query.range.as_deref().unwrap_or("daily"));
+    let (page, per_page, _) = page_params(&PageQuery {
+        page: query.page,
+        per_page: query.per_page,
+    });
+    let contacts = tracking::contacts(&state.pool, range, page, per_page)
+        .await
+        .map_err(ApiError::internal)?;
+    Ok(Json(
+        serde_json::to_value(contacts).map_err(ApiError::internal)?,
+    ))
+}
+
+async fn resend_webhook(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    let secret = state.cfg.resend.webhook_secret.trim();
+    if secret.is_empty() {
+        warn!("Resend webhook secret is not set; accepting unsigned webhook events");
+    } else {
+        let header = |name: &str| {
+            headers
+                .get(name)
+                .and_then(|value| value.to_str().ok())
+                .unwrap_or("")
+        };
+        if !tracking::verify_svix(
+            secret,
+            header("svix-id"),
+            header("svix-timestamp"),
+            header("svix-signature"),
+            &body,
+        ) {
+            warn!("rejected Resend webhook with an invalid signature");
+            return (
+                StatusCode::UNAUTHORIZED,
+                Json(json!({ "error": "invalid signature" })),
+            )
+                .into_response();
+        }
+    }
+
+    let payload: Value = match serde_json::from_slice(&body) {
+        Ok(payload) => payload,
+        Err(_) => {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(json!({ "error": "invalid json" })),
+            )
+                .into_response()
+        }
+    };
+
+    let event_type = payload["type"].as_str().unwrap_or_default();
+    if event_type != "email.opened" && event_type != "email.clicked" {
+        return Json(json!({ "ok": true, "ignored": event_type })).into_response();
+    }
+
+    let data = &payload["data"];
+    let broadcast_id = data["broadcast_id"].as_str();
+    let email_id = data["email_id"].as_str().unwrap_or_default();
+    let subject = data["subject"].as_str();
+    let link = data["click"]["link"].as_str();
+    let occurred_at = data["click"]["timestamp"]
+        .as_str()
+        .and_then(tracking::parse_iso8601)
+        .or_else(|| {
+            payload["created_at"]
+                .as_str()
+                .and_then(tracking::parse_iso8601)
+        })
+        .unwrap_or_else(crate::now);
+    let svix_id = headers
+        .get("svix-id")
+        .and_then(|value| value.to_str().ok())
+        .unwrap_or(email_id);
+
+    let recipients = data["to"].as_array().cloned().unwrap_or_default();
+    let mut stored = 0;
+    for recipient in recipients {
+        let Some(email) = recipient.as_str() else {
+            continue;
+        };
+        let event_id = format!("{svix_id}:{event_type}:{email}");
+        if let Err(error) = tracking::record(
+            &state.pool,
+            &tracking::Event {
+                event_id: &event_id,
+                event_type,
+                email,
+                broadcast_id,
+                link,
+                subject,
+                occurred_at,
+            },
+        )
+        .await
+        {
+            warn!(error = %error, "storing tracking event failed");
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({ "error": "storage failed" })),
+            )
+                .into_response();
+        }
+        stored += 1;
+    }
+
+    info!(event_type, stored, "tracking webhook stored");
+    Json(json!({ "ok": true, "stored": stored })).into_response()
+}
+
 const LOGIN: &str = r##"<!doctype html>
 <html lang="en">
 <head>
@@ -753,499 +908,4 @@ init();
 </html>
 "##;
 
-const DASHBOARD: &str = r##"<!doctype html>
-<html lang="en">
-<head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Resend Relay</title>
-<style>
-  :root { color-scheme: light dark; --line: rgba(127,127,127,.3); --accent: #2563eb; }
-  body { font: 14px/1.45 system-ui, sans-serif; margin: 0 auto; max-width: 1040px; padding: 24px 20px 64px; }
-  header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 18px; }
-  h1 { font-size: 19px; margin: 0; }
-  h2 { font-size: 13px; margin: 0 0 12px; text-transform: uppercase; letter-spacing: .07em; opacity: .6; }
-  .card { border: 1px solid var(--line); border-radius: 12px; padding: 16px; margin-bottom: 16px; }
-  table { border-collapse: collapse; width: 100%; }
-  th, td { text-align: left; padding: 6px 8px; border-bottom: 1px solid var(--line); vertical-align: top; }
-  th { font-size: 11px; text-transform: uppercase; letter-spacing: .05em; opacity: .55; font-weight: 600; }
-  input, select, button { font: inherit; padding: 6px 9px; border-radius: 7px; border: 1px solid rgba(127,127,127,.5); background: transparent; color: inherit; }
-  button { cursor: pointer; }
-  button.primary { border-color: var(--accent); color: var(--accent); font-weight: 600; }
-  button:disabled { opacity: .5; cursor: default; }
-  .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 10px; margin-top: 12px; align-items: end; }
-  .grid label { display: block; font-size: 11px; text-transform: uppercase; letter-spacing: .04em; opacity: .6; }
-  .grid input, .grid select { width: 100%; box-sizing: border-box; margin-top: 3px; }
-  .row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-top: 12px; }
-  .muted { opacity: .6; }
-  .err { color: #dc2626; }
-  .ok { color: #16a34a; }
-  .out { white-space: pre-wrap; font-family: ui-monospace, monospace; font-size: 12px; background: rgba(127,127,127,.08); border-radius: 8px; padding: 10px; margin: 12px 0 0; min-height: 18px; }
-  .switch { display: flex; align-items: center; gap: 8px; font-size: 13px; }
-  .switch input { width: auto; }
-  .pill { font-size: 11px; padding: 2px 8px; border-radius: 99px; border: 1px solid var(--line); }
-  .pill.on { border-color: #16a34a; color: #16a34a; }
-</style>
-</head>
-<body>
-<header>
-  <h1>Resend Relay</h1>
-  <div class="row" style="margin:0">
-    <span id="who" class="muted"></span>
-    <button onclick="logout()">Logout</button>
-  </div>
-</header>
-<div id="error" class="err"></div>
-
-<div class="card">
-  <h2>Send test email</h2>
-  <p class="muted" style="margin:0">Sends one real email through your configured Resend account and segment — same path as MailWizz mail.</p>
-  <div class="row">
-    <input id="sendTo" type="email" placeholder="recipient@example.com" style="min-width:280px">
-    <button id="sendBtn" class="primary" onclick="sendTestEmail()">Send</button>
-    <span id="sendMsg" class="muted"></span>
-  </div>
-</div>
-
-<div class="card">
-  <h2>SMTP intake</h2>
-  <p id="smtpHint" class="muted" style="margin:0"></p>
-  <form id="smtpForm">
-    <div class="grid">
-      <label>MailWizz username<input name="username" autocomplete="off" required></label>
-      <label>MailWizz password<input name="password" type="password" autocomplete="new-password" placeholder="(unchanged)"></label>
-      <div><button class="primary" type="submit">Save SMTP login</button></div>
-    </div>
-    <div class="row"><span id="smtpMsg" class="muted"></span></div>
-  </form>
-</div>
-
-<div class="card">
-  <h2>Batch</h2>
-  <p class="muted" style="margin:0">How many recipients one broadcast may contain (1-50). Every cycle sends at most this many emails, then waits for the broadcast to finish before the next batch.</p>
-  <form id="batchForm">
-    <div class="grid">
-      <label>Recipients per broadcast<input name="size" type="number" min="1" max="50" required></label>
-      <div><button class="primary" type="submit">Save batch size</button></div>
-    </div>
-    <div class="row"><span id="batchMsg" class="muted"></span></div>
-  </form>
-</div>
-
-<div class="card">
-  <h2>Stalwart verifier</h2>
-  <form id="verifierForm">
-    <label class="switch"><input type="checkbox" name="enabled"> Verify addresses with Stalwart before sending</label>
-    <div class="grid">
-      <label>Endpoint URL (use {email})<input name="url" placeholder="http://stalwart:8080/api/verify/{email}"></label>
-      <label>Method<select name="method"><option>POST</option><option>GET</option></select></label>
-      <label>Username<input name="username" autocomplete="off"></label>
-      <label>Password<input name="password" type="password" autocomplete="new-password" placeholder="(unchanged)"></label>
-      <label>Valid JSON path<input name="valid_path" placeholder="valid"></label>
-      <label>Invalid flag path<input name="invalid_path" placeholder="not_found"></label>
-      <label>Timeout (sec)<input name="timeout_secs" type="number" min="1"></label>
-      <label>Concurrency<input name="concurrency" type="number" min="1"></label>
-      <label>Max attempts<input name="max_attempts" type="number" min="1"></label>
-    </div>
-    <div class="row">
-      <button class="primary" type="submit">Save verifier</button>
-      <span id="verifierMsg" class="muted"></span>
-    </div>
-  </form>
-  <div class="row">
-    <input id="testEmail" value="test@example.com" placeholder="test@example.com">
-    <button onclick="testVerifier()">Test verifier</button>
-    <span id="verifierTest" class="muted"></span>
-  </div>
-</div>
-
-<div class="card">
-  <h2>Resend accounts</h2>
-  <table>
-    <thead><tr><th>ID</th><th>Name</th><th>From</th><th>Segment</th><th>Enabled</th><th>Cooldown</th><th>Actions</th></tr></thead>
-    <tbody id="accounts"></tbody>
-  </table>
-  <form id="accountForm" class="grid" onsubmit="addAccount(event)">
-    <label>Name<input name="name" required></label>
-    <label>API key (re_...)<input name="api_key" type="password" autocomplete="off" placeholder="re_... full access key"></label>
-    <label>Segment ID<input name="segment_id" required></label>
-    <label>From address<input name="from_address" placeholder="Sender &lt;send@domain.com&gt;" required></label>
-    <label>Reply-to (optional)<input name="reply_to"></label>
-    <div><button class="primary" type="submit">Add account</button></div>
-  </form>
-</div>
-
-<div class="card">
-  <h2>Queue</h2>
-  <div id="stats" class="muted">Loading...</div>
-  <div class="row">
-    <button onclick="retryFailed()">Retry failed items</button>
-    <button onclick="refresh()">Refresh</button>
-  </div>
-  <table style="margin-top:12px">
-    <thead><tr><th>ID</th><th>Email</th><th>Status</th><th>Batch</th><th>Broadcast</th><th>Attempts</th><th>Error</th><th>Created</th></tr></thead>
-    <tbody id="queueRows"></tbody>
-  </table>
-  <div class="row">
-    <button id="queuePrev" onclick="queuePage(-1)">Prev</button>
-    <span id="queuePageInfo" class="muted"></span>
-    <button id="queueNext" onclick="queuePage(1)">Next</button>
-  </div>
-</div>
-
-<div class="card">
-  <h2>Log</h2>
-  <p class="muted" style="margin:0">Every broadcast batch, newest first.</p>
-  <table style="margin-top:12px">
-    <thead><tr><th>Batch</th><th>Account</th><th>Status</th><th>Broadcast</th><th>Error</th><th>Created</th></tr></thead>
-    <tbody id="batches"></tbody>
-  </table>
-  <div class="row">
-    <button id="logPrev" onclick="logPage(-1)">Prev</button>
-    <span id="logPageInfo" class="muted"></span>
-    <button id="logNext" onclick="logPage(1)">Next</button>
-  </div>
-</div>
-
-<script>
-const $ = (id) => document.getElementById(id);
-let queuePageNo = 1;
-let logPageNo = 1;
-
-async function api(path, options = {}) {
-  const headers = Object.assign({}, options.headers || {});
-  if (options.body) headers['content-type'] = 'application/json';
-  const response = await fetch(path, Object.assign({}, options, { headers }));
-  if (response.status === 401) { location = '/login'; throw new Error('unauthorized'); }
-  const text = await response.text();
-  let data = {};
-  if (text) { try { data = JSON.parse(text); } catch (e) { data = { error: text }; } }
-  if (!response.ok) throw new Error(data.error || (response.status + ' ' + response.statusText));
-  return data;
-}
-
-function fail(error) { $('error').textContent = String(error && error.message ? error.message : error); }
-function clearError() { $('error').textContent = ''; }
-
-function cell(row, text) {
-  const td = document.createElement('td');
-  td.textContent = text == null ? '' : String(text);
-  row.appendChild(td);
-  return td;
-}
-
-function button(label, onClick) {
-  const element = document.createElement('button');
-  element.textContent = label;
-  element.onclick = onClick;
-  return element;
-}
-
-async function loadStatus() {
-  const status = await api('/auth/status');
-  $('who').textContent = status.username ? ('signed in as ' + status.username) : '';
-}
-
-async function loadStats() {
-  const stats = await api('/queue/stats');
-  $('stats').textContent = 'pending ' + stats.pending + ' · verifying ' + stats.verifying +
-    ' · invalid ' + stats.invalid + ' · contact_added ' + stats.contact_added +
-    ' · broadcast_created ' + stats.broadcast_created + ' · sent ' + stats.sent +
-    ' · failed ' + stats.failed + ' · total ' + stats.total;
-}
-
-async function loadAccounts() {
-  const list = await api('/accounts');
-  const body = $('accounts');
-  body.replaceChildren();
-  for (const account of list) {
-    const row = document.createElement('tr');
-    cell(row, account.id);
-    cell(row, account.name);
-    cell(row, account.from_address);
-    cell(row, account.segment_id);
-    cell(row, account.enabled ? 'yes' : 'no');
-    cell(row, account.cooldown_until ? new Date(account.cooldown_until * 1000).toLocaleString() : '-');
-    const actions = document.createElement('td');
-    actions.style.display = 'flex';
-    actions.style.gap = '4px';
-    actions.append(
-      button('edit', () => startEditAccount(account)),
-      button('test', async () => {
-        clearError();
-        try {
-          const result = await api('/accounts/' + account.id + '/test', { method: 'POST' });
-          alert(result.ok ? 'Resend key and segment look good.' : ('Resend error: ' + result.error));
-        } catch (e) { fail(e); }
-      }),
-      button(account.enabled ? 'disable' : 'enable', async () => {
-        clearError();
-        try {
-          await api('/accounts/' + account.id, { method: 'PATCH', body: JSON.stringify({ enabled: !account.enabled }) });
-          refresh();
-        } catch (e) { fail(e); }
-      }),
-      button('delete', async () => {
-        if (!confirm('Delete account ' + account.name + '?')) return;
-        clearError();
-        try { await api('/accounts/' + account.id, { method: 'DELETE' }); refresh(); } catch (e) { fail(e); }
-      }),
-    );
-    row.appendChild(actions);
-    body.appendChild(row);
-  }
-}
-
-async function loadQueue() {
-  const data = await api('/queue/items?page=' + queuePageNo + '&per_page=20');
-  const body = $('queueRows');
-  body.replaceChildren();
-  for (const item of data.items) {
-    const row = document.createElement('tr');
-    cell(row, item.id);
-    cell(row, item.email);
-    cell(row, item.status);
-    cell(row, item.batch_id == null ? '-' : item.batch_id);
-    cell(row, item.broadcast_id || '-');
-    cell(row, item.attempts);
-    cell(row, item.error || '');
-    cell(row, new Date(item.created_at * 1000).toLocaleString());
-    body.appendChild(row);
-  }
-  const pages = Math.max(1, Math.ceil(data.total / data.per_page));
-  $('queuePageInfo').textContent = 'Page ' + data.page + ' / ' + pages + ' · ' + data.total + ' items';
-  $('queuePrev').disabled = data.page <= 1;
-  $('queueNext').disabled = data.page >= pages;
-}
-
-function queuePage(delta) {
-  queuePageNo = Math.max(1, queuePageNo + delta);
-  loadQueue().catch(fail);
-}
-
-async function loadBatches() {
-  const data = await api('/batches?page=' + logPageNo + '&per_page=20');
-  const body = $('batches');
-  body.replaceChildren();
-  for (const batch of data.items) {
-    const row = document.createElement('tr');
-    cell(row, batch.id);
-    cell(row, batch.account_id);
-    cell(row, batch.status);
-    cell(row, batch.broadcast_id || '-');
-    cell(row, batch.error || '');
-    cell(row, new Date(batch.created_at * 1000).toLocaleString());
-    body.appendChild(row);
-  }
-  const pages = Math.max(1, Math.ceil(data.total / data.per_page));
-  $('logPageInfo').textContent = 'Page ' + data.page + ' / ' + pages + ' · ' + data.total + ' items';
-  $('logPrev').disabled = data.page <= 1;
-  $('logNext').disabled = data.page >= pages;
-}
-
-function logPage(delta) {
-  logPageNo = Math.max(1, logPageNo + delta);
-  loadBatches().catch(fail);
-}
-
-async function loadVerifier() {
-  const value = await api('/settings/verifier');
-  const form = $('verifierForm');
-  form.elements.enabled.checked = value.enabled;
-  for (const key of ['url', 'method', 'username', 'valid_path', 'invalid_path', 'timeout_secs', 'concurrency', 'max_attempts']) {
-    form.elements[key].value = value[key] == null ? '' : value[key];
-  }
-  form.elements.password.value = '';
-  form.elements.password.placeholder = value.password_set ? '(unchanged)' : '(not set)';
-}
-
-async function loadSmtp() {
-  const value = await api('/settings/smtp');
-  const form = $('smtpForm');
-  form.elements.username.value = value.username || '';
-  form.elements.password.value = '';
-  form.elements.password.placeholder = value.password_set ? '(unchanged)' : '(not set)';
-  $('smtpHint').textContent = 'Listening on ' + value.bind + ' · password ' +
-    (value.password_set ? 'set' : 'NOT set - MailWizz cannot log in yet');
-}
-
-async function loadBatch() {
-  const value = await api('/settings/batch');
-  $('batchForm').elements.size.value = value.size;
-}
-
-async function refresh() {
-  clearError();
-  const tasks = [loadStatus(), loadStats(), loadQueue(), loadAccounts(), loadBatches(), loadVerifier(), loadSmtp(), loadBatch()];
-  for (const task of tasks) {
-    try { await task; } catch (e) { fail(e); }
-  }
-}
-
-document.getElementById('batchForm').addEventListener('submit', async (event) => {
-  event.preventDefault();
-  clearError();
-  $('batchMsg').textContent = '';
-  try {
-    const value = await api('/settings/batch', {
-      method: 'PUT',
-      body: JSON.stringify({ size: Number(event.target.elements.size.value) }),
-    });
-    event.target.elements.size.value = value.size;
-    $('batchMsg').textContent = 'Saved: max ' + value.size + ' recipients per broadcast.';
-    $('batchMsg').className = 'ok';
-  } catch (e) {
-    $('batchMsg').className = 'muted';
-    fail(e);
-  }
-});
-
-document.getElementById('smtpForm').addEventListener('submit', async (event) => {
-  event.preventDefault();
-  clearError();
-  const form = event.target;
-  const payload = { username: form.elements.username.value.trim() };
-  if (form.elements.password.value) payload.password = form.elements.password.value;
-  try {
-    await api('/settings/smtp', { method: 'PUT', body: JSON.stringify(payload) });
-    $('smtpMsg').textContent = 'Saved.';
-    $('smtpMsg').className = 'ok';
-    loadSmtp();
-  } catch (e) {
-    $('smtpMsg').textContent = '';
-    fail(e);
-  }
-});
-
-document.getElementById('verifierForm').addEventListener('submit', async (event) => {
-  event.preventDefault();
-  clearError();
-  const form = event.target;
-  const payload = {
-    enabled: form.elements.enabled.checked,
-    url: form.elements.url.value.trim(),
-    method: form.elements.method.value,
-    username: form.elements.username.value.trim(),
-    valid_path: form.elements.valid_path.value.trim(),
-    invalid_path: form.elements.invalid_path.value.trim(),
-    timeout_secs: Number(form.elements.timeout_secs.value || 10),
-    concurrency: Number(form.elements.concurrency.value || 10),
-    max_attempts: Number(form.elements.max_attempts.value || 5),
-  };
-  if (form.elements.password.value) payload.password = form.elements.password.value;
-  try {
-    await api('/settings/verifier', { method: 'PUT', body: JSON.stringify(payload) });
-    $('verifierMsg').textContent = 'Saved.';
-    $('verifierMsg').className = 'ok';
-    loadVerifier();
-  } catch (e) {
-    $('verifierMsg').textContent = '';
-    fail(e);
-  }
-});
-
-async function testVerifier() {
-  clearError();
-  $('verifierTest').textContent = 'Checking...';
-  try {
-    const result = await api('/verifier/test', {
-      method: 'POST',
-      body: JSON.stringify({ email: $('testEmail').value.trim() }),
-    });
-    $('verifierTest').textContent = 'verdict: ' + result.verdict + (result.message ? (' (' + result.message + ')') : '');
-  } catch (e) {
-    $('verifierTest').textContent = '';
-    fail(e);
-  }
-}
-
-let editingAccountId = null;
-
-function startEditAccount(account) {
-  clearError();
-  const form = $('accountForm');
-  form.elements.name.value = account.name;
-  form.elements.segment_id.value = account.segment_id;
-  form.elements.from_address.value = account.from_address;
-  form.elements.reply_to.value = account.reply_to || '';
-  form.elements.api_key.value = '';
-  form.elements.api_key.placeholder = 'leave blank to keep the saved key';
-  form.querySelector('button[type=submit]').textContent = 'Update account';
-  editingAccountId = account.id;
-  form.scrollIntoView({ behavior: 'smooth', block: 'center' });
-  form.elements.name.focus();
-}
-
-function resetAccountForm() {
-  const form = $('accountForm');
-  form.reset();
-  form.elements.api_key.placeholder = 're_... full access key';
-  form.querySelector('button[type=submit]').textContent = 'Add account';
-  editingAccountId = null;
-}
-
-async function addAccount(event) {
-  event.preventDefault();
-  clearError();
-  const form = event.target;
-  const payload = {};
-  for (const field of ['name', 'api_key', 'segment_id', 'from_address', 'reply_to']) {
-    const value = form.elements[field].value.trim();
-    if (value) payload[field] = value;
-  }
-  if (!editingAccountId && !payload.api_key) {
-    fail(new Error('API key is required for a new account'));
-    return;
-  }
-  try {
-    if (editingAccountId) {
-      await api('/accounts/' + editingAccountId, { method: 'PATCH', body: JSON.stringify(payload) });
-      resetAccountForm();
-    } else {
-      await api('/accounts', { method: 'POST', body: JSON.stringify(payload) });
-      form.reset();
-    }
-    refresh();
-  } catch (e) { fail(e); }
-}
-
-async function retryFailed() {
-  clearError();
-  try { await api('/queue/retry-failed', { method: 'POST' }); refresh(); } catch (e) { fail(e); }
-}
-
-async function sendTestEmail() {
-  clearError();
-  const to = $('sendTo').value.trim();
-  const buttonElement = $('sendBtn');
-  $('sendMsg').className = 'muted';
-  if (!to) { $('sendMsg').textContent = 'Enter a recipient email.'; return; }
-  buttonElement.disabled = true;
-  $('sendMsg').textContent = 'Sending through Resend...';
-  try {
-    const result = await api('/test/send', { method: 'POST', body: JSON.stringify({ email: to }) });
-    let message = 'status: ' + result.status;
-    if (result.broadcast_id) message += ' · broadcast ' + result.broadcast_id;
-    if (result.error) message += ' · ' + result.error;
-    $('sendMsg').textContent = message;
-    $('sendMsg').className = (result.status === 'invalid' || result.status === 'failed') ? 'err' : 'ok';
-    refresh();
-  } catch (e) {
-    $('sendMsg').textContent = '';
-    fail(e);
-  } finally {
-    buttonElement.disabled = false;
-  }
-}
-
-async function logout() {
-  try { await api('/logout', { method: 'POST' }); } catch (e) {}
-  location = '/login';
-}
-
-refresh();
-setInterval(() => { if (!document.hidden) refresh(); }, 15000);
-</script>
-</body>
-</html>
-"##;
+const DASHBOARD: &str = include_str!("dashboard.html");

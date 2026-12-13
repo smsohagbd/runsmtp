@@ -7,7 +7,7 @@
 # VERIFIER_USERNAME, VERIFIER_PASSWORD, VERIFIER_VALID_PATH,
 # VERIFIER_INVALID_PATH, RESEND_BASE_URL, RESEND_MIN_INTERVAL_MS,
 # ENCRYPTION_KEY, ENCRYPTION_KEY_FILE, LOG_LEVEL, RETENTION_INTERVAL_SECS,
-# RETENTION_MAX_CONTACTS.
+# RETENTION_MAX_CONTACTS, RESEND_WEBHOOK_SECRET.
 
 [smtp]
 bind = "0.0.0.0:1035"
@@ -59,6 +59,9 @@ base_url = "https://api.resend.com"
 # Resend allows ~10 requests/sec per key; 100ms spacing = max 10/sec.
 min_interval_ms = 100
 inject_unsubscribe = true
+# Signing secret from Resend Dashboard -> Webhooks (whsec_...). Used to verify
+# events sent to /webhooks/resend for the Tracking page.
+webhook_secret = ""
 
 [retention]
 # Contacts are kept after a broadcast (only removed from the segment). Every

@@ -1,0 +1,657 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Resend Relay</title>
+<style>
+  :root { color-scheme: light dark; --line: rgba(127,127,127,.3); --accent: #2563eb; }
+  * { box-sizing: border-box; }
+  body { margin: 0; font: 14px/1.45 system-ui, sans-serif; }
+  .app { display: flex; min-height: 100vh; }
+  .sidebar { width: 230px; flex: 0 0 230px; border-right: 1px solid var(--line); padding: 18px 12px; display: flex; flex-direction: column; gap: 4px; position: sticky; top: 0; height: 100vh; }
+  .brand { font-weight: 700; font-size: 16px; padding: 6px 10px 16px; }
+  .nav { display: block; width: 100%; text-align: left; background: none; border: 0; padding: 9px 10px; border-radius: 8px; color: inherit; font: inherit; cursor: pointer; opacity: .72; }
+  .nav:hover { background: rgba(127,127,127,.12); opacity: 1; }
+  .nav.active { background: rgba(37,99,235,.13); color: var(--accent); opacity: 1; font-weight: 600; }
+  .sidebar-foot { margin-top: auto; display: flex; flex-direction: column; gap: 8px; padding: 10px; font-size: 12px; }
+  main { flex: 1; min-width: 0; width: 100%; max-width: 1120px; padding: 24px 28px 64px; }
+  .page { display: none; }
+  .page.active { display: block; }
+  h1 { font-size: 20px; margin: 0 0 14px; }
+  h2 { font-size: 13px; margin: 0 0 12px; text-transform: uppercase; letter-spacing: .07em; opacity: .6; }
+  .card { border: 1px solid var(--line); border-radius: 12px; padding: 16px; margin-bottom: 16px; }
+  .cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 12px; margin-bottom: 16px; }
+  .stat { border: 1px solid var(--line); border-radius: 12px; padding: 14px; }
+  .stat .label { font-size: 11px; text-transform: uppercase; letter-spacing: .06em; opacity: .6; }
+  .stat .value { font-size: 24px; font-weight: 700; margin-top: 4px; }
+  table { border-collapse: collapse; width: 100%; }
+  th, td { text-align: left; padding: 6px 8px; border-bottom: 1px solid var(--line); vertical-align: top; }
+  th { font-size: 11px; text-transform: uppercase; letter-spacing: .05em; opacity: .55; font-weight: 600; white-space: nowrap; }
+  input, select, button { font: inherit; padding: 6px 9px; border-radius: 7px; border: 1px solid rgba(127,127,127,.5); background: transparent; color: inherit; }
+  button { cursor: pointer; }
+  button.primary { border-color: var(--accent); color: var(--accent); font-weight: 600; }
+  button:disabled { opacity: .5; cursor: default; }
+  .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 10px; margin-top: 12px; align-items: end; }
+  .grid label { display: block; font-size: 11px; text-transform: uppercase; letter-spacing: .04em; opacity: .6; }
+  .grid input, .grid select { width: 100%; margin-top: 3px; }
+  .row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-top: 12px; }
+  .muted { opacity: .6; }
+  .err { color: #dc2626; }
+  .ok { color: #16a34a; }
+  .switch { display: flex; align-items: center; gap: 8px; }
+  .switch input { width: auto; }
+  .tabs { display: flex; gap: 6px; margin-bottom: 12px; flex-wrap: wrap; }
+  .tabs button.active { border-color: var(--accent); color: var(--accent); font-weight: 600; }
+  @media (max-width: 760px) {
+    .app { flex-direction: column; }
+    .sidebar { width: 100%; flex: none; height: auto; position: static; flex-direction: row; overflow-x: auto; align-items: center; border-right: 0; border-bottom: 1px solid var(--line); padding: 10px; gap: 2px; }
+    .brand { padding: 0 10px 0 4px; white-space: nowrap; font-size: 14px; }
+    .nav { width: auto; white-space: nowrap; padding: 7px 9px; }
+    .sidebar-foot { margin: 0 0 0 auto; flex-direction: row; align-items: center; padding: 0 0 0 8px; }
+    main { padding: 18px 14px 48px; }
+  }
+</style>
+</head>
+<body>
+<div class="app">
+  <aside class="sidebar">
+    <div class="brand">Resend Relay</div>
+    <button class="nav active" data-page="overview" onclick="navigate('overview')">Overview</button>
+    <button class="nav" data-page="queue" onclick="navigate('queue')">Queue</button>
+    <button class="nav" data-page="log" onclick="navigate('log')">Log</button>
+    <button class="nav" data-page="tracking" onclick="navigate('tracking')">Tracking</button>
+    <button class="nav" data-page="accounts" onclick="navigate('accounts')">Accounts</button>
+    <button class="nav" data-page="settings" onclick="navigate('settings')">Settings</button>
+    <div class="sidebar-foot">
+      <span id="who" class="muted"></span>
+      <button onclick="logout()">Logout</button>
+    </div>
+  </aside>
+
+  <main>
+    <div id="error" class="err"></div>
+
+    <section class="page active" id="page-overview">
+      <h1>Overview</h1>
+      <div class="cards">
+        <div class="stat"><div class="label">Pending</div><div class="value" id="statPending">0</div></div>
+        <div class="stat"><div class="label">Sent</div><div class="value" id="statSent">0</div></div>
+        <div class="stat"><div class="label">Failed</div><div class="value" id="statFailed">0</div></div>
+        <div class="stat"><div class="label">Total</div><div class="value" id="statTotal">0</div></div>
+      </div>
+
+      <div class="card">
+        <h2>Send test email</h2>
+        <p class="muted" style="margin:0">Sends one real email through your configured Resend account and segment — same path as MailWizz mail.</p>
+        <div class="row">
+          <input id="sendTo" type="email" placeholder="recipient@example.com" style="min-width:260px">
+          <button id="sendBtn" class="primary" onclick="sendTestEmail()">Send</button>
+          <span id="sendMsg" class="muted"></span>
+        </div>
+      </div>
+
+      <div class="card">
+        <h2>Quick links</h2>
+        <div class="row" style="margin-top:0">
+          <button onclick="navigate('queue')">Queue</button>
+          <button onclick="navigate('log')">Log</button>
+          <button onclick="navigate('tracking')">Tracking</button>
+          <button onclick="navigate('accounts')">Accounts</button>
+        </div>
+      </div>
+    </section>
+
+    <section class="page" id="page-queue">
+      <h1>Queue</h1>
+      <div id="queueStats" class="muted">Loading...</div>
+      <div class="row">
+        <button onclick="retryFailed()">Retry failed items</button>
+        <button onclick="loadPage()">Refresh</button>
+      </div>
+      <table style="margin-top:12px">
+        <thead><tr><th>ID</th><th>Email</th><th>Status</th><th>Batch</th><th>Broadcast</th><th>Attempts</th><th>Error</th><th>Created</th></tr></thead>
+        <tbody id="queueRows"></tbody>
+      </table>
+      <div class="row">
+        <button id="queuePrev" onclick="queuePage(-1)">Prev</button>
+        <span id="queuePageInfo" class="muted"></span>
+        <button id="queueNext" onclick="queuePage(1)">Next</button>
+      </div>
+    </section>
+
+    <section class="page" id="page-log">
+      <h1>Log</h1>
+      <p class="muted" style="margin:0">Every broadcast batch, newest first. The Contacts column is how many recipients were in that batch.</p>
+      <table style="margin-top:12px">
+        <thead><tr><th>Batch</th><th>Account</th><th>Contacts</th><th>Status</th><th>Broadcast</th><th>Error</th><th>Created</th></tr></thead>
+        <tbody id="batches"></tbody>
+      </table>
+      <div class="row">
+        <button id="logPrev" onclick="logPage(-1)">Prev</button>
+        <span id="logPageInfo" class="muted"></span>
+        <button id="logNext" onclick="logPage(1)">Next</button>
+      </div>
+    </section>
+
+    <section class="page" id="page-tracking">
+      <h1>Tracking</h1>
+      <p class="muted" style="margin:0">Open/click events arrive from Resend webhooks. Enable open/click tracking for the sending domain in Resend, and point its webhook at <code>/webhooks/resend</code>.</p>
+      <div class="tabs" id="trackingTabs" style="margin-top:14px">
+        <button class="active" data-range="daily" onclick="setTrackingRange('daily')">Daily</button>
+        <button data-range="weekly" onclick="setTrackingRange('weekly')">Weekly</button>
+        <button data-range="monthly" onclick="setTrackingRange('monthly')">Monthly</button>
+      </div>
+      <div class="cards">
+        <div class="stat"><div class="label">Opens</div><div class="value" id="trOpens">0</div></div>
+        <div class="stat"><div class="label">Unique opens</div><div class="value" id="trUniqueOpens">0</div></div>
+        <div class="stat"><div class="label">Clicks</div><div class="value" id="trClicks">0</div></div>
+        <div class="stat"><div class="label">Unique clicks</div><div class="value" id="trUniqueClicks">0</div></div>
+      </div>
+      <div class="card">
+        <h2>Contacts</h2>
+        <table>
+          <thead><tr><th>Email</th><th>Opens</th><th>Clicks</th><th>Last event</th><th>Links</th></tr></thead>
+          <tbody id="trackingRows"></tbody>
+        </table>
+        <div class="row">
+          <button id="trackingPrev" onclick="trackingPage(-1)">Prev</button>
+          <span id="trackingPageInfo" class="muted"></span>
+          <button id="trackingNext" onclick="trackingPage(1)">Next</button>
+        </div>
+      </div>
+    </section>
+
+    <section class="page" id="page-accounts">
+      <h1>Accounts</h1>
+      <table>
+        <thead><tr><th>ID</th><th>Name</th><th>From</th><th>Segment</th><th>Enabled</th><th>Cooldown</th><th>Actions</th></tr></thead>
+        <tbody id="accounts"></tbody>
+      </table>
+      <form id="accountForm" class="grid" onsubmit="addAccount(event)">
+        <label>Name<input name="name" required></label>
+        <label>API key (re_...)<input name="api_key" type="password" autocomplete="off" placeholder="re_... full access key"></label>
+        <label>Segment ID<input name="segment_id" required></label>
+        <label>From address<input name="from_address" placeholder="Sender &lt;send@domain.com&gt;" required></label>
+        <label>Reply-to (optional)<input name="reply_to"></label>
+        <div><button class="primary" type="submit">Add account</button></div>
+      </form>
+    </section>
+
+    <section class="page" id="page-settings">
+      <h1>Settings</h1>
+
+      <div class="card">
+        <h2>SMTP intake</h2>
+        <p id="smtpHint" class="muted" style="margin:0"></p>
+        <form id="smtpForm">
+          <div class="grid">
+            <label>MailWizz username<input name="username" autocomplete="off" required></label>
+            <label>MailWizz password<input name="password" type="password" autocomplete="new-password" placeholder="(unchanged)"></label>
+            <div><button class="primary" type="submit">Save SMTP login</button></div>
+          </div>
+          <div class="row"><span id="smtpMsg" class="muted"></span></div>
+        </form>
+      </div>
+
+      <div class="card">
+        <h2>Batch</h2>
+        <p class="muted" style="margin:0">How many recipients one broadcast may contain (1-50). Every cycle sends at most this many emails, then waits for the broadcast to finish before the next batch.</p>
+        <form id="batchForm">
+          <div class="grid">
+            <label>Recipients per broadcast<input name="size" type="number" min="1" max="50" required></label>
+            <div><button class="primary" type="submit">Save batch size</button></div>
+          </div>
+          <div class="row"><span id="batchMsg" class="muted"></span></div>
+        </form>
+      </div>
+
+      <div class="card">
+        <h2>Stalwart verifier</h2>
+        <form id="verifierForm">
+          <label class="switch"><input type="checkbox" name="enabled"> Verify addresses with Stalwart before sending</label>
+          <div class="grid">
+            <label>Endpoint URL (use {email})<input name="url" placeholder="http://stalwart:8080/api/verify/{email}"></label>
+            <label>Method<select name="method"><option>POST</option><option>GET</option></select></label>
+            <label>Username<input name="username" autocomplete="off"></label>
+            <label>Password<input name="password" type="password" autocomplete="new-password" placeholder="(unchanged)"></label>
+            <label>Valid JSON path<input name="valid_path" placeholder="valid"></label>
+            <label>Invalid flag path<input name="invalid_path" placeholder="not_found"></label>
+            <label>Timeout (sec)<input name="timeout_secs" type="number" min="1"></label>
+            <label>Concurrency<input name="concurrency" type="number" min="1"></label>
+            <label>Max attempts<input name="max_attempts" type="number" min="1"></label>
+          </div>
+          <div class="row">
+            <button class="primary" type="submit">Save verifier</button>
+            <span id="verifierMsg" class="muted"></span>
+          </div>
+        </form>
+        <div class="row">
+          <input id="testEmail" value="test@example.com" placeholder="test@example.com">
+          <button onclick="testVerifier()">Test verifier</button>
+          <span id="verifierTest" class="muted"></span>
+        </div>
+      </div>
+    </section>
+  </main>
+</div>
+
+<script>
+const $ = (id) => document.getElementById(id);
+const PAGES = ['overview', 'queue', 'log', 'tracking', 'accounts', 'settings'];
+let currentPage = 'overview';
+let queuePageNo = 1;
+let logPageNo = 1;
+let trackingPageNo = 1;
+let trackingRange = 'daily';
+let editingAccountId = null;
+
+async function api(path, options = {}) {
+  const headers = Object.assign({}, options.headers || {});
+  if (options.body) headers['content-type'] = 'application/json';
+  const response = await fetch(path, Object.assign({}, options, { headers }));
+  if (response.status === 401) { location = '/login'; throw new Error('unauthorized'); }
+  const text = await response.text();
+  let data = {};
+  if (text) { try { data = JSON.parse(text); } catch (e) { data = { error: text }; } }
+  if (!response.ok) throw new Error(data.error || (response.status + ' ' + response.statusText));
+  return data;
+}
+
+function fail(error) { $('error').textContent = String(error && error.message ? error.message : error); }
+function clearError() { $('error').textContent = ''; }
+
+function cell(row, text) {
+  const td = document.createElement('td');
+  td.textContent = text == null ? '' : String(text);
+  row.appendChild(td);
+  return td;
+}
+
+function button(label, onClick) {
+  const element = document.createElement('button');
+  element.textContent = label;
+  element.onclick = onClick;
+  return element;
+}
+
+function navigate(page) {
+  if (!PAGES.includes(page)) page = 'overview';
+  currentPage = page;
+  document.querySelectorAll('.page').forEach((el) => el.classList.toggle('active', el.id === 'page-' + page));
+  document.querySelectorAll('.nav').forEach((el) => el.classList.toggle('active', el.dataset.page === page));
+  if (location.hash !== '#' + page) history.replaceState(null, '', '#' + page);
+  loadPage();
+}
+
+window.addEventListener('hashchange', () => navigate(location.hash.slice(1) || 'overview'));
+
+async function loadPage() {
+  clearError();
+  try { await loadStatus(); } catch (e) { /* login redirects itself */ }
+  const tasks = [];
+  if (currentPage === 'overview') tasks.push(loadStats());
+  else if (currentPage === 'queue') tasks.push(loadStats(), loadQueue());
+  else if (currentPage === 'log') tasks.push(loadBatches());
+  else if (currentPage === 'tracking') tasks.push(loadTracking());
+  else if (currentPage === 'accounts') tasks.push(loadAccounts());
+  else if (currentPage === 'settings') tasks.push(loadSmtp(), loadBatch(), loadVerifier());
+  for (const task of tasks) {
+    try { await task; } catch (e) { fail(e); }
+  }
+}
+
+async function refresh() { await loadPage(); }
+
+async function loadStatus() {
+  const status = await api('/auth/status');
+  $('who').textContent = status.username ? ('signed in as ' + status.username) : '';
+}
+
+async function loadStats() {
+  const stats = await api('/queue/stats');
+  const text = 'pending ' + stats.pending + ' · verifying ' + stats.verifying +
+    ' · invalid ' + stats.invalid + ' · contact_added ' + stats.contact_added +
+    ' · broadcast_created ' + stats.broadcast_created + ' · sent ' + stats.sent +
+    ' · failed ' + stats.failed + ' · total ' + stats.total;
+  if ($('queueStats')) $('queueStats').textContent = text;
+  if ($('statPending')) $('statPending').textContent = stats.pending;
+  if ($('statSent')) $('statSent').textContent = stats.sent;
+  if ($('statFailed')) $('statFailed').textContent = stats.failed;
+  if ($('statTotal')) $('statTotal').textContent = stats.total;
+}
+
+async function loadQueue() {
+  const data = await api('/queue/items?page=' + queuePageNo + '&per_page=20');
+  const body = $('queueRows');
+  body.replaceChildren();
+  for (const item of data.items) {
+    const row = document.createElement('tr');
+    cell(row, item.id);
+    cell(row, item.email);
+    cell(row, item.status);
+    cell(row, item.batch_id == null ? '-' : item.batch_id);
+    cell(row, item.broadcast_id || '-');
+    cell(row, item.attempts);
+    cell(row, item.error || '');
+    cell(row, new Date(item.created_at * 1000).toLocaleString());
+    body.appendChild(row);
+  }
+  const pages = Math.max(1, Math.ceil(data.total / data.per_page));
+  $('queuePageInfo').textContent = 'Page ' + data.page + ' / ' + pages + ' · ' + data.total + ' items';
+  $('queuePrev').disabled = data.page <= 1;
+  $('queueNext').disabled = data.page >= pages;
+}
+
+function queuePage(delta) {
+  queuePageNo = Math.max(1, queuePageNo + delta);
+  loadQueue().catch(fail);
+}
+
+async function loadBatches() {
+  const data = await api('/batches?page=' + logPageNo + '&per_page=20');
+  const body = $('batches');
+  body.replaceChildren();
+  for (const batch of data.items) {
+    const row = document.createElement('tr');
+    cell(row, batch.id);
+    cell(row, batch.account_id);
+    cell(row, batch.recipients);
+    cell(row, batch.status);
+    cell(row, batch.broadcast_id || '-');
+    cell(row, batch.error || '');
+    cell(row, new Date(batch.created_at * 1000).toLocaleString());
+    body.appendChild(row);
+  }
+  const pages = Math.max(1, Math.ceil(data.total / data.per_page));
+  $('logPageInfo').textContent = 'Page ' + data.page + ' / ' + pages + ' · ' + data.total + ' items';
+  $('logPrev').disabled = data.page <= 1;
+  $('logNext').disabled = data.page >= pages;
+}
+
+function logPage(delta) {
+  logPageNo = Math.max(1, logPageNo + delta);
+  loadBatches().catch(fail);
+}
+
+async function loadTracking() {
+  const query = 'range=' + trackingRange;
+  const [summary, contacts] = await Promise.all([
+    api('/tracking/summary?' + query),
+    api('/tracking/contacts?' + query + '&page=' + trackingPageNo + '&per_page=20'),
+  ]);
+
+  $('trOpens').textContent = summary.opens;
+  $('trUniqueOpens').textContent = summary.unique_opens;
+  $('trClicks').textContent = summary.clicks;
+  $('trUniqueClicks').textContent = summary.unique_clicks;
+
+  const body = $('trackingRows');
+  body.replaceChildren();
+  for (const item of contacts.items) {
+    const row = document.createElement('tr');
+    cell(row, item.email);
+    cell(row, item.opens);
+    cell(row, item.clicks);
+    cell(row, new Date(item.last_event * 1000).toLocaleString());
+    cell(row, item.links && item.links.length ? item.links.join(' · ') : 'no link');
+    body.appendChild(row);
+  }
+  if (!contacts.items.length) {
+    const row = document.createElement('tr');
+    const td = cell(row, 'No tracking events yet for this period.');
+    td.colSpan = 5;
+    td.className = 'muted';
+    body.appendChild(row);
+  }
+
+  const pages = Math.max(1, Math.ceil(contacts.total / contacts.per_page));
+  $('trackingPageInfo').textContent = 'Page ' + contacts.page + ' / ' + pages + ' · ' + contacts.total + ' contacts';
+  $('trackingPrev').disabled = contacts.page <= 1;
+  $('trackingNext').disabled = contacts.page >= pages;
+}
+
+function setTrackingRange(range) {
+  trackingRange = range;
+  trackingPageNo = 1;
+  document.querySelectorAll('#trackingTabs button').forEach((el) => el.classList.toggle('active', el.dataset.range === range));
+  loadTracking().catch(fail);
+}
+
+function trackingPage(delta) {
+  trackingPageNo = Math.max(1, trackingPageNo + delta);
+  loadTracking().catch(fail);
+}
+
+async function loadAccounts() {
+  const list = await api('/accounts');
+  const body = $('accounts');
+  body.replaceChildren();
+  for (const account of list) {
+    const row = document.createElement('tr');
+    cell(row, account.id);
+    cell(row, account.name);
+    cell(row, account.from_address);
+    cell(row, account.segment_id);
+    cell(row, account.enabled ? 'yes' : 'no');
+    cell(row, account.cooldown_until ? new Date(account.cooldown_until * 1000).toLocaleString() : '-');
+    const actions = document.createElement('td');
+    actions.style.display = 'flex';
+    actions.style.gap = '4px';
+    actions.append(
+      button('edit', () => startEditAccount(account)),
+      button('test', async () => {
+        clearError();
+        try {
+          const result = await api('/accounts/' + account.id + '/test', { method: 'POST' });
+          alert(result.ok ? 'Resend key and segment look good.' : ('Resend error: ' + result.error));
+        } catch (e) { fail(e); }
+      }),
+      button(account.enabled ? 'disable' : 'enable', async () => {
+        clearError();
+        try {
+          await api('/accounts/' + account.id, { method: 'PATCH', body: JSON.stringify({ enabled: !account.enabled }) });
+          refresh();
+        } catch (e) { fail(e); }
+      }),
+      button('delete', async () => {
+        if (!confirm('Delete account ' + account.name + '?')) return;
+        clearError();
+        try { await api('/accounts/' + account.id, { method: 'DELETE' }); refresh(); } catch (e) { fail(e); }
+      }),
+    );
+    row.appendChild(actions);
+    body.appendChild(row);
+  }
+}
+
+function startEditAccount(account) {
+  clearError();
+  const form = $('accountForm');
+  form.elements.name.value = account.name;
+  form.elements.segment_id.value = account.segment_id;
+  form.elements.from_address.value = account.from_address;
+  form.elements.reply_to.value = account.reply_to || '';
+  form.elements.api_key.value = '';
+  form.elements.api_key.placeholder = 'leave blank to keep the saved key';
+  form.querySelector('button[type=submit]').textContent = 'Update account';
+  editingAccountId = account.id;
+  form.scrollIntoView({ behavior: 'smooth', block: 'center' });
+  form.elements.name.focus();
+}
+
+function resetAccountForm() {
+  const form = $('accountForm');
+  form.reset();
+  form.elements.api_key.placeholder = 're_... full access key';
+  form.querySelector('button[type=submit]').textContent = 'Add account';
+  editingAccountId = null;
+}
+
+async function addAccount(event) {
+  event.preventDefault();
+  clearError();
+  const form = event.target;
+  const payload = {};
+  for (const field of ['name', 'api_key', 'segment_id', 'from_address', 'reply_to']) {
+    const value = form.elements[field].value.trim();
+    if (value) payload[field] = value;
+  }
+  if (!editingAccountId && !payload.api_key) {
+    fail(new Error('API key is required for a new account'));
+    return;
+  }
+  try {
+    if (editingAccountId) {
+      await api('/accounts/' + editingAccountId, { method: 'PATCH', body: JSON.stringify(payload) });
+      resetAccountForm();
+    } else {
+      await api('/accounts', { method: 'POST', body: JSON.stringify(payload) });
+      form.reset();
+    }
+    refresh();
+  } catch (e) { fail(e); }
+}
+
+async function loadVerifier() {
+  const value = await api('/settings/verifier');
+  const form = $('verifierForm');
+  form.elements.enabled.checked = value.enabled;
+  for (const key of ['url', 'method', 'username', 'valid_path', 'invalid_path', 'timeout_secs', 'concurrency', 'max_attempts']) {
+    form.elements[key].value = value[key] == null ? '' : value[key];
+  }
+  form.elements.password.value = '';
+  form.elements.password.placeholder = value.password_set ? '(unchanged)' : '(not set)';
+}
+
+async function loadSmtp() {
+  const value = await api('/settings/smtp');
+  const form = $('smtpForm');
+  form.elements.username.value = value.username || '';
+  form.elements.password.value = '';
+  form.elements.password.placeholder = value.password_set ? '(unchanged)' : '(not set)';
+  $('smtpHint').textContent = 'Listening on ' + value.bind + ' · password ' +
+    (value.password_set ? 'set' : 'NOT set - MailWizz cannot log in yet');
+}
+
+async function loadBatch() {
+  const value = await api('/settings/batch');
+  $('batchForm').elements.size.value = value.size;
+}
+
+document.getElementById('batchForm').addEventListener('submit', async (event) => {
+  event.preventDefault();
+  clearError();
+  $('batchMsg').textContent = '';
+  try {
+    const value = await api('/settings/batch', {
+      method: 'PUT',
+      body: JSON.stringify({ size: Number(event.target.elements.size.value) }),
+    });
+    event.target.elements.size.value = value.size;
+    $('batchMsg').textContent = 'Saved: max ' + value.size + ' recipients per broadcast.';
+    $('batchMsg').className = 'ok';
+  } catch (e) {
+    $('batchMsg').className = 'muted';
+    fail(e);
+  }
+});
+
+document.getElementById('smtpForm').addEventListener('submit', async (event) => {
+  event.preventDefault();
+  clearError();
+  const form = event.target;
+  const payload = { username: form.elements.username.value.trim() };
+  if (form.elements.password.value) payload.password = form.elements.password.value;
+  try {
+    await api('/settings/smtp', { method: 'PUT', body: JSON.stringify(payload) });
+    $('smtpMsg').textContent = 'Saved.';
+    $('smtpMsg').className = 'ok';
+    loadSmtp();
+  } catch (e) {
+    $('smtpMsg').textContent = '';
+    fail(e);
+  }
+});
+
+document.getElementById('verifierForm').addEventListener('submit', async (event) => {
+  event.preventDefault();
+  clearError();
+  const form = event.target;
+  const payload = {
+    enabled: form.elements.enabled.checked,
+    url: form.elements.url.value.trim(),
+    method: form.elements.method.value,
+    username: form.elements.username.value.trim(),
+    valid_path: form.elements.valid_path.value.trim(),
+    invalid_path: form.elements.invalid_path.value.trim(),
+    timeout_secs: Number(form.elements.timeout_secs.value || 10),
+    concurrency: Number(form.elements.concurrency.value || 10),
+    max_attempts: Number(form.elements.max_attempts.value || 5),
+  };
+  if (form.elements.password.value) payload.password = form.elements.password.value;
+  try {
+    await api('/settings/verifier', { method: 'PUT', body: JSON.stringify(payload) });
+    $('verifierMsg').textContent = 'Saved.';
+    $('verifierMsg').className = 'ok';
+    loadVerifier();
+  } catch (e) {
+    $('verifierMsg').textContent = '';
+    fail(e);
+  }
+});
+
+async function testVerifier() {
+  clearError();
+  $('verifierTest').textContent = 'Checking...';
+  try {
+    const result = await api('/verifier/test', {
+      method: 'POST',
+      body: JSON.stringify({ email: $('testEmail').value.trim() }),
+    });
+    $('verifierTest').textContent = 'verdict: ' + result.verdict + (result.message ? (' (' + result.message + ')') : '');
+  } catch (e) {
+    $('verifierTest').textContent = '';
+    fail(e);
+  }
+}
+
+async function retryFailed() {
+  clearError();
+  try { await api('/queue/retry-failed', { method: 'POST' }); refresh(); } catch (e) { fail(e); }
+}
+
+async function sendTestEmail() {
+  clearError();
+  const to = $('sendTo').value.trim();
+  const buttonElement = $('sendBtn');
+  $('sendMsg').className = 'muted';
+  if (!to) { $('sendMsg').textContent = 'Enter a recipient email.'; return; }
+  buttonElement.disabled = true;
+  $('sendMsg').textContent = 'Sending through Resend...';
+  try {
+    const result = await api('/test/send', { method: 'POST', body: JSON.stringify({ email: to }) });
+    let message = 'status: ' + result.status;
+    if (result.broadcast_id) message += ' · broadcast ' + result.broadcast_id;
+    if (result.error) message += ' · ' + result.error;
+    $('sendMsg').textContent = message;
+    $('sendMsg').className = (result.status === 'invalid' || result.status === 'failed') ? 'err' : 'ok';
+    refresh();
+  } catch (e) {
+    $('sendMsg').textContent = '';
+    fail(e);
+  } finally {
+    buttonElement.disabled = false;
+  }
+}
+
+async function logout() {
+  try { await api('/logout', { method: 'POST' }); } catch (e) {}
+  location = '/login';
+}
+
+navigate(location.hash.slice(1) || 'overview');
+setInterval(() => { if (!document.hidden) loadPage(); }, 15000);
+</script>
+</body>
+</html>

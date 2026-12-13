@@ -1563,6 +1563,7 @@ dependencies = [
  "base64 0.22.1",
  "futures",
  "hex",
+ "hmac",
  "mail-parser",
  "percent-encoding",
  "reqwest",
