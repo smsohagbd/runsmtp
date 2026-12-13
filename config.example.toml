@@ -3,9 +3,8 @@
 # admin login, then SMTP login, Stalwart verifier and Resend accounts are
 # all managed there. Env overrides: SMTP_BIND, SMTP_USERNAME,
 # SMTP_PASSWORD_HASH, QUEUE_MAX_SIZE, BATCH_SIZE, BATCH_INTERVAL_SECS,
-# DB_PATH, ADMIN_BIND, ADMIN_TOKEN, VERIFIER_URL, VERIFIER_METHOD,
-# VERIFIER_USERNAME, VERIFIER_PASSWORD, VERIFIER_VALID_PATH,
-# VERIFIER_INVALID_PATH, RESEND_BASE_URL, RESEND_MIN_INTERVAL_MS,
+# DB_PATH, ADMIN_BIND, ADMIN_TOKEN, VERIFIER_URL, VERIFIER_USERNAME,
+# VERIFIER_PASSWORD, RESEND_BASE_URL, RESEND_MIN_INTERVAL_MS,
 # ENCRYPTION_KEY, ENCRYPTION_KEY_FILE, LOG_LEVEL, RETENTION_INTERVAL_SECS,
 # RETENTION_MAX_CONTACTS, RESEND_WEBHOOK_SECRET.
 
@@ -36,23 +35,17 @@ bind = "127.0.0.1:8080"
 token = ""
 
 [verifier]
-# Seed only. Edit in the dashboard: endpoint, method, username, password,
-# JSON mapping and the on/off toggle. {email} is replaced with the
-# percent-encoded recipient address.
+# Stalwart base URL only (no path). The relay calls
+# GET {url}/api/live/delivery/{email}?timeout=N with HTTP Basic auth.
+# The account needs the LiveDeliveryTest permission (Stalwart admin).
+# Credential check uses GET {url}/api/token/delivery.
+# Seed only — edit in the dashboard along with the on/off toggle.
 url = ""
-method = "POST"
-# username = "verifier"
+# username = "admin"
 # password = ""
 timeout_secs = 10
 concurrency = 10
 max_attempts = 5
-# Dotted JSON path whose value means the address is deliverable.
-valid_path = "valid"
-# Optional second path that flags a definitive invalid address.
-# invalid_path = "invalid"
-# Optional status-code mapping instead of JSON paths.
-# valid_status = 200
-# invalid_status = 404
 
 [resend]
 base_url = "https://api.resend.com"

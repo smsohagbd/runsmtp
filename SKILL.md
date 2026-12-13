@@ -45,9 +45,10 @@ description: Use when working on this Rust SMTP-to-Resend-Broadcast relay (SMTP 
 - Each account has own api_key + segment_id. Never log secrets.
 - SMTP replies 250 only after DB commit.
 
-## Verifier warning
-Stalwart path `/account/Management/CustomComponent/LiveDelivery` is a WebUI route. The real API call is still unconfirmed (need Copy-as-cURL from the user).
-`verifier.url` supports `{email}`; the verdict is mapped by `verifier.valid_path` (dotted JSON path, true/valid-word = deliverable) plus optional `invalid_path` flag (true = definitive invalid) or `valid_status`/`invalid_status`. Never guess a new endpoint shape.
+## Verifier API (confirmed)
+Stalwart's Email Delivery test is the real API (ported from the `smtp-relay` reference project):
+`GET {base}/api/live/delivery/{urlencoded_email}?timeout=N` with HTTP Basic auth and `Accept: text/event-stream`.
+SSE stages: `rcptToSuccess` = valid, `rcptToError` = invalid (reason), `completed` without a verdict = retry; TLSa/DANE/MTA-STS stages are noise, not verdicts. Credential test: `GET {base}/api/token/delivery` (200 ok, 401 bad login, 403 missing LiveDeliveryTest, 404 wrong build). Dashboard fields: base URL, username, password, timeout, concurrency, max attempts, enabled.
 
 ## Settings
 `cargo run` alone is enough: SQLite owns admin users/sessions, SMTP login, batch size, verifier settings and accounts; config.toml is optional bootstrap (env overrides all keys). Open `/` on admin.bind, create the admin account on first visit, then set the MailWizz SMTP username/password, Stalwart verifier and Resend accounts from the dashboard. `resend-relay hash-password`/`gen-key` exist only for advanced/import use.

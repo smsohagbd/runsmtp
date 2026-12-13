@@ -110,9 +110,15 @@ async fn one_email_completes_the_resend_circle() {
 
     let server = MockServer::start().await;
 
-    Mock::given(method("POST"))
-        .and(path_regex(r"^/verify/.+$"))
-        .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "valid": true })))
+    Mock::given(method("GET"))
+        .and(path_regex(r"^/api/live/delivery/.+$"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .insert_header("content-type", "text/event-stream")
+                .set_body_string(
+                    "data: [{\"type\":\"rcptToSuccess\"}]\n\ndata: [{\"type\":\"completed\"}]\n\n",
+                ),
+        )
         .mount(&server)
         .await;
     Mock::given(method("POST"))
@@ -163,9 +169,8 @@ async fn one_email_completes_the_resend_circle() {
     cfg.batch.interval_secs = 1;
     cfg.db.path = dir.path().join("relay.db").display().to_string();
     cfg.admin.token = "test".to_string();
-    cfg.verifier.url = format!("{}/verify/{{email}}", server.uri());
+    cfg.verifier.url = server.uri();
     cfg.verifier.concurrency = 5;
-    cfg.verifier.valid_path = "valid".to_string();
     cfg.resend.base_url = server.uri();
     cfg.resend.min_interval_ms = 0;
     cfg.security.encryption_key = B64.encode(enc_key);

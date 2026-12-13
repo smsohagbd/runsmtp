@@ -14,6 +14,7 @@ use argon2::{
 };
 use axum::{
     extract::{Path, State as AxumState},
+    response::IntoResponse,
     routing::{get, post},
     Json, Router,
 };
@@ -83,9 +84,8 @@ pub async fn run_cycle() -> Result<CycleReport> {
     cfg.batch.interval_secs = 1;
     cfg.db.path = db_path.display().to_string();
     cfg.admin.token = "demo".to_string();
-    cfg.verifier.url = format!("http://{verifier_addr}/verify/{{email}}");
+    cfg.verifier.url = format!("http://{verifier_addr}");
     cfg.verifier.concurrency = 5;
-    cfg.verifier.valid_path = "valid".to_string();
     cfg.resend.base_url = format!("http://{resend_addr}");
     cfg.resend.min_interval_ms = 0;
     cfg.security.encryption_key = B64.encode(enc_key);
@@ -330,13 +330,18 @@ fn expect(reply: String, code: &str) -> Result<()> {
 
 fn verifier_router(mock: Arc<MockState>) -> Router {
     Router::new()
-        .route("/verify/{email}", post(verify))
+        .route("/api/live/delivery/{email}", get(verify))
         .with_state(mock)
 }
 
-async fn verify(Path(email): Path<String>) -> Json<Value> {
+async fn verify(Path(email): Path<String>) -> impl IntoResponse {
     let valid = !email.to_ascii_lowercase().contains("invalid");
-    Json(json!({ "valid": valid }))
+    let body = if valid {
+        "event: event\ndata: [{\"type\":\"rcptToSuccess\"}]\n\nevent: event\ndata: [{\"type\":\"completed\"}]\n\n"
+    } else {
+        "event: event\ndata: [{\"type\":\"rcptToError\",\"reason\":\"550 no such user\"}]\n\nevent: event\ndata: [{\"type\":\"completed\"}]\n\n"
+    };
+    ([("content-type", "text/event-stream")], body)
 }
 
 fn resend_router(mock: Arc<MockState>) -> Router {

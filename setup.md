@@ -45,11 +45,12 @@ Login korar por nicher card gulо fill koro:
    - Save → porer cycle theke ei limit apply (config file edit lage na)
 
 3. **Stalwart verifier**
-   - `Endpoint URL`: Stalwart er verify endpoint, e.g. `http://stalwart:8080/api/verify/{email}`
-   - Method, Username, Password, `Valid JSON path`, optional `Invalid flag path`
+   - `Stalwart base URL`: e.g. `http://stalwart:8080` (path nei; relay nijei `/api/live/delivery/{email}` call kore)
+   - Username / Password: Stalwart admin account, jeta `LiveDeliveryTest` permission pay
    - `Verify addresses with Stalwart` checkbox = on/off
-   - Save → `Test verifier` e ekta email diye verdict dekho (`valid` / `invalid` / `retry`)
-   - Off korle kono verification hobe na, sob recipient valid dhora hobe.
+   - Save → `Check login` (`/api/token/delivery`) diye credential+permission verify koro, `Test verifier` e ekta email diye verdict dekho (`valid` / `invalid` / `retry`)
+   - Off korle kono verification hobe na, sob recipient valid dhora hobe.  
+   - Logic: SSE stream e `rcptToSuccess` = valid, `rcptToError` = invalid; TLS/DANE error gulo ignore, verdict na pele retry.
 
 4. **Resend accounts**
    - Name, full-access API key (`re_...`), Segment ID, From address, optional Reply-to
@@ -86,7 +87,7 @@ Dashboard e alada **Queue** ar **Log** section, duitatei page per 20 items:
 ## 7. Useful commands
 ```powershell
 cargo run -- demo                 # offline one-email circle (mock Resend/Stalwart, no real send)
-cargo test                        # 24 tests
+cargo test                        # 30 tests
 cargo test --test cycle_e2e -- --nocapture
 cargo fmt; cargo clippy --all-targets -- -D warnings
 ```
@@ -98,9 +99,20 @@ cargo fmt; cargo clippy --all-targets -- -D warnings
 - Restart korleo login, SMTP login, verifier settings, accounts sob thake.
 - Account `edit` korle API key field khali rakhle purono key tai thake (replace korte chaile notun key dao).
 
-## 9. Stalwart endpoint khuje ber korar niyom
-Stalwart UI te verify korte giye browser er DevTools → Network → request ta **Copy as cURL** koro.
-`{email}` placeholder diye dashboard e URL ta boshাও, ar response onujayi `valid_path` set koro.
+## 9. Stalwart verification detail
+Relay Stalwart er Email Delivery test API use kore:
+
+```
+GET {base}/api/live/delivery/{email}?timeout=10
+Authorization: Basic <username:password>
+Accept: text/event-stream
+```
+
+- `rcptToSuccess` stage → address valid
+- `rcptToError` stage → address invalid (reason soho)
+- `completed` ar kono `rcptToSuccess` nei → retry
+- TLSa/DANE/MTA-STS error stage gulo path noise, mailbox verdict na
+- Login/permission test: `GET {base}/api/token/delivery` → `Check login` button
 
 ## 10. VPS deploy (one command)
 Ubuntu / Debian / RHEL / Alma / Rocky te:

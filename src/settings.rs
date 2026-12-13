@@ -13,11 +13,8 @@ const KEY_BATCH_SIZE: &str = "batch.size";
 
 const KEY_ENABLED: &str = "verifier.enabled";
 const KEY_URL: &str = "verifier.url";
-const KEY_METHOD: &str = "verifier.method";
 const KEY_USERNAME: &str = "verifier.username";
 const KEY_PASSWORD_ENC: &str = "verifier.password_enc";
-const KEY_VALID_PATH: &str = "verifier.valid_path";
-const KEY_INVALID_PATH: &str = "verifier.invalid_path";
 const KEY_TIMEOUT: &str = "verifier.timeout_secs";
 const KEY_CONCURRENCY: &str = "verifier.concurrency";
 const KEY_MAX_ATTEMPTS: &str = "verifier.max_attempts";
@@ -26,10 +23,7 @@ const KEY_MAX_ATTEMPTS: &str = "verifier.max_attempts";
 pub struct VerifierSettings {
     pub enabled: bool,
     pub url: String,
-    pub method: String,
     pub username: String,
-    pub valid_path: String,
-    pub invalid_path: String,
     pub timeout_secs: u64,
     pub concurrency: usize,
     pub max_attempts: i64,
@@ -40,11 +34,8 @@ pub struct VerifierSettings {
 pub struct VerifierPatch {
     pub enabled: Option<bool>,
     pub url: Option<String>,
-    pub method: Option<String>,
     pub username: Option<String>,
     pub password: Option<String>,
-    pub valid_path: Option<String>,
-    pub invalid_path: Option<String>,
     pub timeout_secs: Option<u64>,
     pub concurrency: Option<usize>,
     pub max_attempts: Option<i64>,
@@ -72,13 +63,7 @@ pub async fn seed(pool: &SqlitePool, cfg: &Config, enc_key: &[u8; 32]) -> Result
     let defaults = [
         (KEY_ENABLED, "true".to_string()),
         (KEY_URL, verifier.url.clone()),
-        (KEY_METHOD, verifier.method.clone()),
         (KEY_USERNAME, verifier.username.clone().unwrap_or_default()),
-        (KEY_VALID_PATH, verifier.valid_path.clone()),
-        (
-            KEY_INVALID_PATH,
-            verifier.invalid_path.clone().unwrap_or_default(),
-        ),
         (KEY_TIMEOUT, verifier.timeout_secs.to_string()),
         (KEY_CONCURRENCY, verifier.concurrency.to_string()),
         (KEY_MAX_ATTEMPTS, verifier.max_attempts.to_string()),
@@ -188,16 +173,7 @@ pub async fn verifier_settings(pool: &SqlitePool) -> Result<VerifierSettings> {
     Ok(VerifierSettings {
         enabled: map.get(KEY_ENABLED).map(|v| v == "true").unwrap_or(true),
         url: map.get(KEY_URL).cloned().unwrap_or_default(),
-        method: map
-            .get(KEY_METHOD)
-            .cloned()
-            .unwrap_or_else(|| "POST".to_string()),
         username: map.get(KEY_USERNAME).cloned().unwrap_or_default(),
-        valid_path: map
-            .get(KEY_VALID_PATH)
-            .cloned()
-            .unwrap_or_else(|| "valid".to_string()),
-        invalid_path: map.get(KEY_INVALID_PATH).cloned().unwrap_or_default(),
         timeout_secs: map
             .get(KEY_TIMEOUT)
             .and_then(|v| v.parse().ok())
@@ -234,10 +210,6 @@ pub async fn verifier_runtime(
             .get(KEY_URL)
             .cloned()
             .unwrap_or_else(|| fallback.url.clone()),
-        method: map
-            .get(KEY_METHOD)
-            .cloned()
-            .unwrap_or_else(|| fallback.method.clone()),
         username: map
             .get(KEY_USERNAME)
             .cloned()
@@ -256,18 +228,6 @@ pub async fn verifier_runtime(
             .get(KEY_MAX_ATTEMPTS)
             .and_then(|v| v.parse().ok())
             .unwrap_or(fallback.max_attempts),
-        valid_path: map
-            .get(KEY_VALID_PATH)
-            .cloned()
-            .filter(|value| !value.is_empty())
-            .unwrap_or_else(|| fallback.valid_path.clone()),
-        invalid_path: map
-            .get(KEY_INVALID_PATH)
-            .cloned()
-            .filter(|value| !value.is_empty())
-            .or_else(|| fallback.invalid_path.clone()),
-        valid_status: fallback.valid_status,
-        invalid_status: fallback.invalid_status,
     };
 
     Ok(VerifierRuntime {
@@ -287,13 +247,6 @@ pub async fn update_verifier(
     if let Some(url) = &patch.url {
         set(pool, KEY_URL, url.trim()).await?;
     }
-    if let Some(method) = &patch.method {
-        let method = method.trim().to_ascii_uppercase();
-        if method != "GET" && method != "POST" {
-            bail!("method must be GET or POST");
-        }
-        set(pool, KEY_METHOD, &method).await?;
-    }
     if let Some(username) = &patch.username {
         set(pool, KEY_USERNAME, username.trim()).await?;
     }
@@ -304,12 +257,6 @@ pub async fn update_verifier(
             crypto::encrypt(enc_key, password)?
         };
         set(pool, KEY_PASSWORD_ENC, &value).await?;
-    }
-    if let Some(valid_path) = &patch.valid_path {
-        set(pool, KEY_VALID_PATH, valid_path.trim()).await?;
-    }
-    if let Some(invalid_path) = &patch.invalid_path {
-        set(pool, KEY_INVALID_PATH, invalid_path.trim()).await?;
     }
     if let Some(timeout_secs) = patch.timeout_secs {
         if timeout_secs == 0 {

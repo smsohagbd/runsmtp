@@ -212,15 +212,13 @@
 
       <div class="card">
         <h2>Stalwart verifier</h2>
+        <p class="muted" style="margin:0">Uses Stalwart's Email Delivery test: <code>/api/live/delivery/{email}</code> with HTTP Basic auth. The account needs the <code>LiveDeliveryTest</code> permission.</p>
         <form id="verifierForm">
           <label class="switch"><input type="checkbox" name="enabled"> Verify addresses with Stalwart before sending</label>
           <div class="grid">
-            <label>Endpoint URL (use {email})<input name="url" placeholder="http://stalwart:8080/api/verify/{email}"></label>
-            <label>Method<select name="method"><option>POST</option><option>GET</option></select></label>
+            <label>Stalwart base URL<input name="url" placeholder="http://stalwart:8080"></label>
             <label>Username<input name="username" autocomplete="off"></label>
             <label>Password<input name="password" type="password" autocomplete="new-password" placeholder="(unchanged)"></label>
-            <label>Valid JSON path<input name="valid_path" placeholder="valid"></label>
-            <label>Invalid flag path<input name="invalid_path" placeholder="not_found"></label>
             <label>Timeout (sec)<input name="timeout_secs" type="number" min="1"></label>
             <label>Concurrency<input name="concurrency" type="number" min="1"></label>
             <label>Max attempts<input name="max_attempts" type="number" min="1"></label>
@@ -233,6 +231,7 @@
         <div class="row">
           <input id="testEmail" value="test@example.com" placeholder="test@example.com">
           <button onclick="testVerifier()">Test verifier</button>
+          <button onclick="checkVerifierLogin()">Check login</button>
           <span id="verifierTest" class="muted"></span>
         </div>
       </div>
@@ -540,7 +539,7 @@ async function loadVerifier() {
   const value = await api('/settings/verifier');
   const form = $('verifierForm');
   form.elements.enabled.checked = value.enabled;
-  for (const key of ['url', 'method', 'username', 'valid_path', 'invalid_path', 'timeout_secs', 'concurrency', 'max_attempts']) {
+  for (const key of ['url', 'username', 'timeout_secs', 'concurrency', 'max_attempts']) {
     form.elements[key].value = value[key] == null ? '' : value[key];
   }
   form.elements.password.value = '';
@@ -604,10 +603,7 @@ document.getElementById('verifierForm').addEventListener('submit', async (event)
   const payload = {
     enabled: form.elements.enabled.checked,
     url: form.elements.url.value.trim(),
-    method: form.elements.method.value,
     username: form.elements.username.value.trim(),
-    valid_path: form.elements.valid_path.value.trim(),
-    invalid_path: form.elements.invalid_path.value.trim(),
     timeout_secs: Number(form.elements.timeout_secs.value || 10),
     concurrency: Number(form.elements.concurrency.value || 10),
     max_attempts: Number(form.elements.max_attempts.value || 5),
@@ -633,6 +629,22 @@ async function testVerifier() {
       body: JSON.stringify({ email: $('testEmail').value.trim() }),
     });
     $('verifierTest').textContent = 'verdict: ' + result.verdict + (result.message ? (' (' + result.message + ')') : '');
+  } catch (e) {
+    $('verifierTest').textContent = '';
+    fail(e);
+  }
+}
+
+async function checkVerifierLogin() {
+  clearError();
+  $('verifierTest').textContent = 'Checking login...';
+  try {
+    const result = await api('/verifier/test', {
+      method: 'POST',
+      body: JSON.stringify({ email: '' }),
+    });
+    $('verifierTest').textContent = result.message;
+    $('verifierTest').className = result.ok ? 'ok' : 'err';
   } catch (e) {
     $('verifierTest').textContent = '';
     fail(e);

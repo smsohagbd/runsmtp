@@ -94,32 +94,22 @@ impl Default for AdminConfig {
 #[serde(default)]
 pub struct VerifierConfig {
     pub url: String,
-    pub method: String,
     pub username: Option<String>,
     pub password: String,
     pub timeout_secs: u64,
     pub concurrency: usize,
     pub max_attempts: i64,
-    pub valid_path: String,
-    pub invalid_path: Option<String>,
-    pub valid_status: Option<u16>,
-    pub invalid_status: Option<u16>,
 }
 
 impl Default for VerifierConfig {
     fn default() -> Self {
         Self {
             url: String::new(),
-            method: "POST".to_string(),
             username: None,
             password: String::new(),
             timeout_secs: 10,
             concurrency: 10,
             max_attempts: 5,
-            valid_path: "valid".to_string(),
-            invalid_path: None,
-            valid_status: None,
-            invalid_status: None,
         }
     }
 }
@@ -249,20 +239,11 @@ impl Config {
         if let Ok(v) = std::env::var("VERIFIER_URL") {
             self.verifier.url = v;
         }
-        if let Ok(v) = std::env::var("VERIFIER_METHOD") {
-            self.verifier.method = v;
-        }
         if let Ok(v) = std::env::var("VERIFIER_USERNAME") {
             self.verifier.username = Some(v);
         }
         if let Ok(v) = std::env::var("VERIFIER_PASSWORD") {
             self.verifier.password = v;
-        }
-        if let Ok(v) = std::env::var("VERIFIER_VALID_PATH") {
-            self.verifier.valid_path = v;
-        }
-        if let Ok(v) = std::env::var("VERIFIER_INVALID_PATH") {
-            self.verifier.invalid_path = Some(v);
         }
         if let Ok(v) = std::env::var("RESEND_BASE_URL") {
             self.resend.base_url = v;

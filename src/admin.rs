@@ -599,6 +599,24 @@ async fn test_verifier(
     }
 
     let verifier = Verifier::new(&runtime.cfg).map_err(ApiError::internal)?;
+
+    if body.email.trim().is_empty() {
+        return Ok(Json(match verifier.check_credentials().await {
+            Ok(()) => json!({
+                "enabled": true,
+                "mode": "login",
+                "ok": true,
+                "message": "login ok — LiveDeliveryTest permission is present",
+            }),
+            Err(message) => json!({
+                "enabled": true,
+                "mode": "login",
+                "ok": false,
+                "message": message,
+            }),
+        }));
+    }
+
     let verdict = match verifier.check(&body.email).await {
         Verdict::Valid => "valid",
         Verdict::Invalid => "invalid",

@@ -31,9 +31,9 @@ every 60s: [Scheduler] -> pick next Resend account (round-robin)
 FIFO by id. Batch = first <=50 pending items that share ONE content_hash (a broadcast has one subject/body for all contacts).
 
 ### 3.3 Verifier (Stalwart)
-- Configurable URL, username, password (HTTP Basic Auth), timeout, concurrency (e.g. 10).
-- Check each address; valid => continue, invalid => `invalid` (no retry). Network/5xx => retry later (max attempts), do not mark invalid.
-- Response format of the endpoint is configurable/mapped in one function `verifier::check()` (confirm real API before coding).
+- Base URL, username, password (HTTP Basic Auth), timeout, concurrency (e.g. 10).
+- Call Stalwart's delivery test: `GET {base}/api/live/delivery/{email}?timeout=N` (SSE). `rcptToSuccess` => valid, `rcptToError` => `invalid` (no retry). Stream ends without a verdict or network/5xx => retry later (max attempts), do not mark invalid.
+- Credential/permission check: `GET {base}/api/token/delivery` (200 ok, 401 bad login, 403 missing LiveDeliveryTest permission).
 
 ### 3.4 Resend accounts (multiple, via config + admin API/UI)
 Fields: name, api_key (encrypted/at rest not logged), segment_id, from_address, reply_to, enabled, last_used_at, cooldown_until, fail_count.

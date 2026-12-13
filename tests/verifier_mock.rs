@@ -1,117 +1,126 @@
+use base64::{engine::general_purpose::STANDARD as B64, Engine as _};
 use resend_relay::{
     config::VerifierConfig,
     verifier::{Verdict, Verifier},
 };
-use serde_json::json;
-use wiremock::matchers::{method, path};
+use wiremock::matchers::{header, method, path_regex};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
-fn config(url: String, valid_path: &str, invalid_path: Option<&str>) -> VerifierConfig {
+fn config(url: String) -> VerifierConfig {
     VerifierConfig {
         url,
-        method: "POST".to_string(),
         username: Some("verifier".to_string()),
         password: "secret".to_string(),
         timeout_secs: 5,
         concurrency: 1,
         max_attempts: 3,
-        valid_path: valid_path.to_string(),
-        invalid_path: invalid_path.map(str::to_string),
-        valid_status: None,
-        invalid_status: None,
     }
 }
 
+fn sse(body: &str) -> ResponseTemplate {
+    ResponseTemplate::new(200)
+        .insert_header("content-type", "text/event-stream")
+        .set_body_string(body.to_string())
+}
+
 #[tokio::test]
-async fn maps_true_to_valid() {
+async fn rcpt_success_is_valid() {
     let server = MockServer::start().await;
-    Mock::given(method("POST"))
-        .and(path("/verify"))
-        .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "valid": true })))
+    Mock::given(method("GET"))
+        .and(path_regex(r"^/api/live/delivery/.+$"))
+        .respond_with(sse(
+            "event: event\ndata: [{\"type\":\"rcptToSuccess\"}]\n\nevent: event\ndata: [{\"type\":\"completed\"}]\n\n",
+        ))
         .mount(&server)
         .await;
 
-    let verifier =
-        Verifier::new(&config(format!("{}/verify", server.uri()), "valid", None)).unwrap();
+    let verifier = Verifier::new(&config(server.uri())).unwrap();
     assert_eq!(verifier.check("user@example.com").await, Verdict::Valid);
 }
 
 #[tokio::test]
-async fn maps_false_to_invalid() {
+async fn rcpt_error_is_invalid() {
     let server = MockServer::start().await;
-    Mock::given(method("POST"))
-        .and(path("/verify"))
-        .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "valid": false })))
+    Mock::given(method("GET"))
+        .and(path_regex(r"^/api/live/delivery/.+$"))
+        .respond_with(sse(
+            "event: event\ndata: [{\"type\":\"rcptToError\",\"reason\":\"550 no such user\"}]\n\nevent: event\ndata: [{\"type\":\"completed\"}]\n\n",
+        ))
         .mount(&server)
         .await;
 
-    let verifier =
-        Verifier::new(&config(format!("{}/verify", server.uri()), "valid", None)).unwrap();
+    let verifier = Verifier::new(&config(server.uri())).unwrap();
     assert_eq!(verifier.check("user@example.com").await, Verdict::Invalid);
 }
 
 #[tokio::test]
-async fn nested_path_string_is_valid() {
+async fn tls_noise_before_success_is_valid() {
     let server = MockServer::start().await;
-    Mock::given(method("POST"))
-        .and(path("/verify"))
-        .respond_with(
-            ResponseTemplate::new(200).set_body_json(json!({ "data": { "status": "valid" } })),
-        )
+    Mock::given(method("GET"))
+        .and(path_regex(r"^/api/live/delivery/.+$"))
+        .respond_with(sse(
+            "data: [{\"type\":\"tlsaLookupError\",\"reason\":\"Bogus TLSA\"}]\n\n\
+data: [{\"type\":\"daneVerifyError\",\"reason\":\"no match\"}]\n\n\
+data: [{\"type\":\"rcptToSuccess\"}]\n\n\
+data: [{\"type\":\"completed\"}]\n\n",
+        ))
         .mount(&server)
         .await;
 
-    let verifier = Verifier::new(&config(
-        format!("{}/verify", server.uri()),
-        "data.status",
-        None,
-    ))
-    .unwrap();
+    let verifier = Verifier::new(&config(server.uri())).unwrap();
     assert_eq!(verifier.check("user@example.com").await, Verdict::Valid);
 }
 
 #[tokio::test]
-async fn invalid_flag_marks_invalid() {
+async fn completed_without_rcpt_is_retry() {
     let server = MockServer::start().await;
-    Mock::given(method("POST"))
-        .and(path("/verify"))
-        .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "not_found": true })))
+    Mock::given(method("GET"))
+        .and(path_regex(r"^/api/live/delivery/.+$"))
+        .respond_with(sse("data: [{\"type\":\"completed\"}]\n\n"))
         .mount(&server)
         .await;
 
-    let verifier = Verifier::new(&config(
-        format!("{}/verify", server.uri()),
-        "valid",
-        Some("not_found"),
-    ))
-    .unwrap();
-    assert_eq!(verifier.check("user@example.com").await, Verdict::Invalid);
+    let verifier = Verifier::new(&config(server.uri())).unwrap();
+    assert_eq!(verifier.check("user@example.com").await, Verdict::Retry);
 }
 
 #[tokio::test]
 async fn server_error_is_retry() {
     let server = MockServer::start().await;
-    Mock::given(method("POST"))
-        .and(path("/verify"))
+    Mock::given(method("GET"))
+        .and(path_regex(r"^/api/live/delivery/.+$"))
         .respond_with(ResponseTemplate::new(503))
         .mount(&server)
         .await;
 
-    let verifier =
-        Verifier::new(&config(format!("{}/verify", server.uri()), "valid", None)).unwrap();
+    let verifier = Verifier::new(&config(server.uri())).unwrap();
     assert_eq!(verifier.check("user@example.com").await, Verdict::Retry);
 }
 
 #[tokio::test]
-async fn unmapped_response_is_retry() {
+async fn sends_basic_auth() {
     let server = MockServer::start().await;
-    Mock::given(method("POST"))
-        .and(path("/verify"))
-        .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "unexpected": true })))
+    let expected = format!("Basic {}", B64.encode("verifier:secret"));
+    Mock::given(method("GET"))
+        .and(path_regex(r"^/api/live/delivery/.+$"))
+        .and(header("authorization", expected.as_str()))
+        .respond_with(sse("data: [{\"type\":\"rcptToSuccess\"}]\n\n"))
         .mount(&server)
         .await;
 
-    let verifier =
-        Verifier::new(&config(format!("{}/verify", server.uri()), "valid", None)).unwrap();
-    assert_eq!(verifier.check("user@example.com").await, Verdict::Retry);
+    let verifier = Verifier::new(&config(server.uri())).unwrap();
+    assert_eq!(verifier.check("user@example.com").await, Verdict::Valid);
+}
+
+#[tokio::test]
+async fn login_check_uses_token_endpoint() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path_regex(r"^/api/token/delivery$"))
+        .respond_with(ResponseTemplate::new(200))
+        .mount(&server)
+        .await;
+
+    let verifier = Verifier::new(&config(server.uri())).unwrap();
+    assert!(verifier.check_credentials().await.is_ok());
 }

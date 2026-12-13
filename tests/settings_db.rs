@@ -13,10 +13,9 @@ fn base_config() -> Config {
     let mut cfg = Config::default();
     cfg.smtp.username = "mailwizz".to_string();
     cfg.verifier = VerifierConfig {
-        url: "http://stalwart/api/verify/{email}".to_string(),
+        url: "http://stalwart:8080".to_string(),
         username: Some("verifier".to_string()),
         password: "seed-pass".to_string(),
-        valid_path: "data.valid".to_string(),
         ..VerifierConfig::default()
     };
     cfg
@@ -34,17 +33,15 @@ async fn verifier_settings_seed_update_and_encrypt() {
         .await
         .unwrap();
     assert!(runtime.enabled);
-    assert_eq!(runtime.cfg.url, "http://stalwart/api/verify/{email}");
+    assert_eq!(runtime.cfg.url, "http://stalwart:8080");
     assert_eq!(runtime.cfg.username.as_deref(), Some("verifier"));
     assert_eq!(runtime.cfg.password, "seed-pass");
-    assert_eq!(runtime.cfg.valid_path, "data.valid");
 
     let patch = VerifierPatch {
         enabled: Some(false),
-        url: Some("http://new/api/verify/{email}".to_string()),
+        url: Some("http://new:8080".to_string()),
         username: Some("api".to_string()),
         password: Some("new-pass".to_string()),
-        invalid_path: Some("not_found".to_string()),
         concurrency: Some(3),
         ..VerifierPatch::default()
     };
@@ -56,10 +53,9 @@ async fn verifier_settings_seed_update_and_encrypt() {
         .await
         .unwrap();
     assert!(!runtime.enabled);
-    assert_eq!(runtime.cfg.url, "http://new/api/verify/{email}");
+    assert_eq!(runtime.cfg.url, "http://new:8080");
     assert_eq!(runtime.cfg.username.as_deref(), Some("api"));
     assert_eq!(runtime.cfg.password, "new-pass");
-    assert_eq!(runtime.cfg.invalid_path.as_deref(), Some("not_found"));
     assert_eq!(runtime.cfg.concurrency, 3);
 
     let displayed = settings::verifier_settings(&pool).await.unwrap();
@@ -102,7 +98,7 @@ async fn disabled_verifier_still_exposes_its_config() {
         .await
         .unwrap();
     assert!(!runtime.enabled);
-    assert_eq!(runtime.cfg.url, "http://stalwart/api/verify/{email}");
+    assert_eq!(runtime.cfg.url, "http://stalwart:8080");
 
     pool.close().await;
 }
