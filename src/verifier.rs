@@ -42,10 +42,17 @@ impl Verifier {
     }
 
     pub async fn check(&self, email: &str) -> Verdict {
+        self.check_detailed(email).await.0
+    }
+
+    pub async fn check_detailed(&self, email: &str) -> (Verdict, String) {
         let base = self.cfg.url.trim().trim_end_matches('/');
         if base.is_empty() || !(base.starts_with("http://") || base.starts_with("https://")) {
             warn!(%email, "verifier URL is empty or not http(s), skipping check");
-            return Verdict::Retry;
+            return (
+                Verdict::Retry,
+                "verifier URL is empty or not http(s)".to_string(),
+            );
         }
 
         let url = format!(
@@ -64,7 +71,7 @@ impl Verifier {
             Ok(response) => response,
             Err(error) => {
                 warn!(%email, error = %error, "stalwart delivery test could not connect");
-                return Verdict::Retry;
+                return (Verdict::Retry, format!("connect error: {error}"));
             }
         };
 
@@ -79,7 +86,7 @@ impl Verifier {
                 _ => snippet,
             };
             warn!(%email, %status, detail = %hint, "stalwart delivery test rejected the probe");
-            return Verdict::Retry;
+            return (Verdict::Retry, format!("HTTP {status}: {hint}"));
         }
 
         let mut buffer = String::new();
@@ -98,7 +105,7 @@ impl Verifier {
 
             for stage in take_stages(&mut buffer) {
                 match classify_stage(&stage) {
-                    Stage::Acceptable => return Verdict::Valid,
+                    Stage::Acceptable => return (Verdict::Valid, "rcptToSuccess".to_string()),
                     Stage::InvalidMailbox(reason) => rcpt_error = Some(reason),
                     Stage::Done => return finish(rcpt_error, &last_hint),
                     Stage::Continue => {
@@ -154,18 +161,20 @@ impl Verifier {
     }
 }
 
-fn finish(rcpt_error: Option<String>, last_hint: &str) -> Verdict {
+fn finish(rcpt_error: Option<String>, last_hint: &str) -> (Verdict, String) {
     match rcpt_error {
         Some(reason) => {
             debug!(reason, "stalwart delivery test marked the mailbox invalid");
-            Verdict::Invalid
+            (Verdict::Invalid, reason)
         }
         None => {
-            debug!(
-                hint = last_hint,
-                "stalwart delivery test completed without a mailbox verdict"
-            );
-            Verdict::Retry
+            let detail = if last_hint.is_empty() {
+                "stream ended without an RCPT TO verdict".to_string()
+            } else {
+                format!("no RCPT TO verdict ({last_hint})")
+            };
+            debug!(detail, "stalwart delivery test retry");
+            (Verdict::Retry, detail)
         }
     }
 }

@@ -251,14 +251,28 @@ async fn dispatch(state: &Arc<AppState>) -> Result<()> {
         None
     };
     let concurrency = verifier_runtime.cfg.concurrency.max(1);
-    let checks: Vec<(QueueItem, Verdict)> = match &verifier {
+    match &verifier {
+        Some(_) => info!(
+            batch_id,
+            items = spec.items.len(),
+            base = %verifier_runtime.cfg.url,
+            concurrency,
+            "verifying recipients with Stalwart"
+        ),
+        None => warn!(
+            batch_id,
+            items = spec.items.len(),
+            "verifier disabled; contacts will be added without verification"
+        ),
+    }
+    let checks: Vec<(QueueItem, Verdict, String)> = match &verifier {
         Some(verifier) => {
             futures::stream::iter(spec.items.iter().cloned())
                 .map(|item| {
                     let verifier = verifier.clone();
                     async move {
-                        let verdict = verifier.check(&item.email).await;
-                        (item, verdict)
+                        let (verdict, detail) = verifier.check_detailed(&item.email).await;
+                        (item, verdict, detail)
                     }
                 })
                 .buffer_unordered(concurrency)
@@ -269,7 +283,7 @@ async fn dispatch(state: &Arc<AppState>) -> Result<()> {
             .items
             .iter()
             .cloned()
-            .map(|item| (item, Verdict::Valid))
+            .map(|item| (item, Verdict::Valid, "verification disabled".to_string()))
             .collect(),
     };
 
@@ -277,13 +291,16 @@ async fn dispatch(state: &Arc<AppState>) -> Result<()> {
     let mut added = 0i64;
     let mut paused = false;
 
-    for (item, verdict) in checks {
+    for (item, verdict, detail) in checks {
         match verdict {
             Verdict::Invalid => {
+                let error = format!("verifier: invalid ({detail})");
+                info!(email = %item.email, %detail, "verifier rejected recipient");
                 sqlx::query(
-                    "UPDATE queue SET status = 'invalid', error = 'verifier: invalid', updated_at = ?
+                    "UPDATE queue SET status = 'invalid', error = ?, updated_at = ?
                      WHERE id = ?",
                 )
+                .bind(&error)
                 .bind(now)
                 .bind(item.id)
                 .execute(&state.pool)
@@ -296,20 +313,30 @@ async fn dispatch(state: &Arc<AppState>) -> Result<()> {
                 } else {
                     "pending"
                 };
+                let error = format!("verifier: retry ({detail})");
+                warn!(
+                    email = %item.email,
+                    %detail,
+                    attempts,
+                    status,
+                    "verifier could not decide; not adding contact"
+                );
                 sqlx::query(
                     "UPDATE queue
                      SET status = ?, attempts = ?, batch_id = NULL,
-                         error = 'verifier: retryable error', updated_at = ?
+                         error = ?, updated_at = ?
                      WHERE id = ?",
                 )
                 .bind(status)
                 .bind(attempts)
+                .bind(&error)
                 .bind(now)
                 .bind(item.id)
                 .execute(&state.pool)
                 .await?;
             }
             Verdict::Valid => {
+                info!(email = %item.email, %detail, "verifier accepted recipient");
                 if paused {
                     release_item(&state.pool, item.id, "account cooling down", now).await?;
                     continue;
@@ -324,7 +351,8 @@ async fn dispatch(state: &Arc<AppState>) -> Result<()> {
                     Ok(contact_id) => {
                         sqlx::query(
                             "UPDATE queue
-                             SET status = 'contact_added', resend_contact_id = ?, updated_at = ?
+                             SET status = 'contact_added', resend_contact_id = ?, error = NULL,
+                                 updated_at = ?
                              WHERE id = ?",
                         )
                         .bind(&contact_id)

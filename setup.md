@@ -51,6 +51,7 @@ Login korar por nicher card gulо fill koro:
    - Save → `Check login` (`/api/token/delivery`) diye credential+permission verify koro, `Test verifier` e ekta email diye verdict dekho (`valid` / `invalid` / `retry`)
    - Off korle kono verification hobe na, sob recipient valid dhora hobe.  
    - Logic: SSE stream e `rcptToSuccess` = valid, `rcptToError` = invalid; TLS/DANE error gulo ignore, verdict na pele retry.
+   - **Note**: verification tokhon e hoy jokhon ekta batch dispatch hoy. Toggle korar age already dispatch hoye jawa batch ar broadcast e eta apply hoy na. Prottek recipient er verdict ekhon log e dekhabe (`verifier accepted/rejected ...`), ar Queue table er `error` column e invalid/retry reason thakbe.
 
 4. **Resend accounts**
    - Name, full-access API key (`re_...`), Segment ID, From address, optional Reply-to
