@@ -14,7 +14,7 @@ fn parsed(hash: &str, subject: &str) -> ParsedMessage {
 }
 
 #[tokio::test]
-async fn batch_picks_one_content_hash_up_to_the_limit() {
+async fn batch_picks_fifo_items_up_to_the_limit() {
     let dir = tempdir().unwrap();
     let pool = db::connect(&dir.path().join("relay.db")).await.unwrap();
 
@@ -42,12 +42,35 @@ async fn batch_picks_one_content_hash_up_to_the_limit() {
     let batch = queue::next_batch(&pool, 2).await.unwrap().unwrap();
     assert_eq!(batch.content_hash, "hash-a");
     assert_eq!(batch.items.len(), 2);
-    assert!(batch.items.iter().all(|item| item.content_hash == "hash-a"));
+    assert_eq!(batch.items[0].content_hash, "hash-a");
+    assert_eq!(batch.items[1].content_hash, "hash-a");
 
     let stats = queue::stats(&pool).await.unwrap();
     assert_eq!(stats.pending, 4);
     assert_eq!(stats.total, 4);
 
+    pool.close().await;
+}
+
+#[tokio::test]
+async fn batch_size_is_not_reduced_by_recipient_specific_content_hashes() {
+    let dir = tempdir().unwrap();
+    let pool = db::connect(&dir.path().join("relay.db")).await.unwrap();
+
+    for (hash, email) in [
+        ("hash-a", "a@example.com"),
+        ("hash-b", "b@example.com"),
+        ("hash-c", "c@example.com"),
+    ] {
+        queue::enqueue(&pool, &parsed(hash, hash), &[email.to_string()], 100)
+            .await
+            .unwrap();
+    }
+
+    let batch = queue::next_batch(&pool, 20).await.unwrap().unwrap();
+    assert_eq!(batch.items.len(), 3);
+    assert_eq!(batch.items[0].email, "a@example.com");
+    assert_eq!(batch.items[2].email, "c@example.com");
     pool.close().await;
 }
 

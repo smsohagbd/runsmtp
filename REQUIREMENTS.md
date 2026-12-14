@@ -28,7 +28,7 @@ every 60s: [Scheduler] -> pick next Resend account (round-robin)
 
 ### 3.2 Queue (SQLite via sqlx; persistent across restarts)
 `queue`: id, message_id, email, content_hash, status(pending|verifying|invalid|contact_added|broadcast_created|sent|failed), attempts, resend_account_id, resend_contact_id, broadcast_id, error, created_at, updated_at.
-FIFO by id. Batch = first <=50 pending items that share ONE content_hash (a broadcast has one subject/body for all contacts).
+FIFO by id. Batch = first <=50 pending items (the broadcast uses the first item's subject/body for all contacts; batch size remains the controlling limit).
 
 ### 3.3 Verifier (Stalwart)
 - Base URL, username, password (HTTP Basic Auth), timeout, concurrency (e.g. 10).

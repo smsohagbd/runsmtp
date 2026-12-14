@@ -97,24 +97,13 @@ pub async fn enqueue(
 }
 
 pub async fn next_batch(pool: &SqlitePool, size: i64) -> Result<Option<BatchSpec>> {
-    let content_hash: Option<String> = sqlx::query_scalar(
-        "SELECT content_hash FROM queue WHERE status = 'pending' ORDER BY id LIMIT 1",
-    )
-    .fetch_optional(pool)
-    .await?;
-
-    let Some(content_hash) = content_hash else {
-        return Ok(None);
-    };
-
     let items = sqlx::query_as::<_, QueueItem>(
         "SELECT id, message_id, email, content_hash, attempts
          FROM queue
-         WHERE status = 'pending' AND content_hash = ?
+         WHERE status = 'pending'
          ORDER BY id
          LIMIT ?",
     )
-    .bind(&content_hash)
     .bind(size)
     .fetch_all(pool)
     .await?;
@@ -124,7 +113,7 @@ pub async fn next_batch(pool: &SqlitePool, size: i64) -> Result<Option<BatchSpec
     }
 
     Ok(Some(BatchSpec {
-        content_hash,
+        content_hash: items[0].content_hash.clone(),
         items,
     }))
 }

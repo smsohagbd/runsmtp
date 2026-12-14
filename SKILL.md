@@ -27,7 +27,7 @@ description: Use when working on this Rust SMTP-to-Resend-Broadcast relay (SMTP 
 | One-email live demo | src/demo.rs, tests/cycle_e2e.rs |
 
 ## Invariants
-- Batch <=50 (default 20, editable in the dashboard under "Batch"), same content_hash, one Resend account per tick, round-robin; skip cooldown accounts and accounts with an active batch so another free account can dispatch. Queue is unlimited (`queue.max_size = 0`).
+- Batch <=50 (default 20, editable in the dashboard under "Batch"), FIFO pending items, one Resend account per tick, round-robin; skip cooldown accounts and accounts with an active batch so another free account can dispatch. Queue is unlimited (`queue.max_size = 0`).
 - SQLite runs one connection (WAL + 30s busy timeout + synchronous NORMAL) so writers queue in-process and `database is locked` cannot happen. Dashboard edits that omit `api_key` keep the saved (encrypted) key.
 - All scheduler runs go through `tick`, which holds `AppState.tick_lock`, so dashboard-triggered ticks and the 60s loop never overlap.
 - Item status: pending -> verifying -> (invalid | contact_added) -> broadcast_created -> sent | failed.
