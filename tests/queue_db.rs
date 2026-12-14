@@ -90,3 +90,71 @@ async fn rejects_when_queue_is_full_and_ignores_duplicates() {
 
     pool.close().await;
 }
+
+#[tokio::test]
+async fn queue_cleanup_deletes_pending_and_inactive_items_but_keeps_active_batches() {
+    let dir = tempdir().unwrap();
+    let pool = db::connect(&dir.path().join("relay.db")).await.unwrap();
+
+    queue::enqueue(
+        &pool,
+        &parsed("hash-a", "A"),
+        &["pending@example.com".to_string()],
+        100,
+    )
+    .await
+    .unwrap();
+    queue::enqueue(
+        &pool,
+        &parsed("hash-b", "B"),
+        &["active@example.com".to_string()],
+        100,
+    )
+    .await
+    .unwrap();
+
+    let (active_message, active_item): (i64, i64) =
+        sqlx::query_as("SELECT message_id, id FROM queue WHERE email = 'active@example.com'")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    let batch = sqlx::query(
+        "INSERT INTO batches (content_hash, account_id, status, created_at, updated_at)
+         VALUES ('hash-b', 1, 'sending', 1, 1)",
+    )
+    .execute(&pool)
+    .await
+    .unwrap()
+    .last_insert_rowid();
+    sqlx::query("UPDATE queue SET batch_id = ? WHERE message_id = ?")
+        .bind(batch)
+        .bind(active_message)
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    assert_eq!(queue::clear_pending(&pool).await.unwrap(), 1);
+    assert_eq!(queue::stats(&pool).await.unwrap().total, 1);
+    assert_eq!(queue::delete_all_inactive(&pool).await.unwrap(), 0);
+    assert!(queue::delete_item(&pool, active_item).await.is_err());
+
+    pool.close().await;
+}
+
+#[tokio::test]
+async fn inactive_batch_log_can_be_deleted() {
+    let dir = tempdir().unwrap();
+    let pool = db::connect(&dir.path().join("relay.db")).await.unwrap();
+    let batch = sqlx::query(
+        "INSERT INTO batches (content_hash, account_id, status, created_at, updated_at)
+         VALUES ('hash-a', 1, 'failed', 1, 1)",
+    )
+    .execute(&pool)
+    .await
+    .unwrap()
+    .last_insert_rowid();
+
+    assert!(queue::delete_batch(&pool, batch).await.unwrap());
+    assert!(queue::clear_inactive_batches(&pool).await.unwrap() == 0);
+    pool.close().await;
+}

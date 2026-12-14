@@ -107,10 +107,12 @@
       <div id="queueStats" class="muted">Loading...</div>
       <div class="row">
         <button onclick="retryFailed()">Retry failed items</button>
+        <button onclick="clearPending()">Clear pending</button>
+        <button onclick="deleteAllQueue()">Delete all inactive</button>
         <button onclick="loadPage()">Refresh</button>
       </div>
       <table style="margin-top:12px">
-        <thead><tr><th>ID</th><th>Email</th><th>Status</th><th>Batch</th><th>Broadcast</th><th>Attempts</th><th>Error</th><th>Created</th></tr></thead>
+        <thead><tr><th>ID</th><th>Email</th><th>Status</th><th>Batch</th><th>Broadcast</th><th>Attempts</th><th>Error</th><th>Created</th><th>Action</th></tr></thead>
         <tbody id="queueRows"></tbody>
       </table>
       <div class="row">
@@ -123,8 +125,9 @@
     <section class="page" id="page-log">
       <h1>Log</h1>
       <p class="muted" style="margin:0">Every broadcast batch, newest first. The Contacts column is how many recipients were in that batch.</p>
+      <div class="row"><button onclick="clearLog()">Clear log</button><button onclick="loadPage()">Refresh</button></div>
       <table style="margin-top:12px">
-        <thead><tr><th>Batch</th><th>Account</th><th>Contacts</th><th>Status</th><th>Broadcast</th><th>Error</th><th>Created</th></tr></thead>
+        <thead><tr><th>Batch</th><th>Account</th><th>Contacts</th><th>Status</th><th>Broadcast</th><th>Error</th><th>Created</th><th>Action</th></tr></thead>
         <tbody id="batches"></tbody>
       </table>
       <div class="row">
@@ -338,6 +341,9 @@ async function loadQueue() {
     cell(row, item.attempts);
     cell(row, item.error || '');
     cell(row, new Date(item.created_at * 1000).toLocaleString());
+    const action = document.createElement('td');
+    action.appendChild(button('Delete', () => deleteQueueItem(item)));
+    row.appendChild(action);
     body.appendChild(row);
   }
   const pages = Math.max(1, Math.ceil(data.total / data.per_page));
@@ -364,6 +370,9 @@ async function loadBatches() {
     cell(row, batch.broadcast_id || '-');
     cell(row, batch.error || '');
     cell(row, new Date(batch.created_at * 1000).toLocaleString());
+    const action = document.createElement('td');
+    action.appendChild(button('Delete', () => deleteBatchLog(batch)));
+    row.appendChild(action);
     body.appendChild(row);
   }
   const pages = Math.max(1, Math.ceil(data.total / data.per_page));
@@ -654,6 +663,49 @@ async function checkVerifierLogin() {
 async function retryFailed() {
   clearError();
   try { await api('/queue/retry-failed', { method: 'POST' }); refresh(); } catch (e) { fail(e); }
+}
+
+async function deleteQueueItem(item) {
+  if (!confirm('Delete queue item #' + item.id + ' (' + item.email + ')?')) return;
+  try {
+    await api('/queue/items/' + item.id, { method: 'DELETE' });
+    await loadPage();
+  } catch (e) { fail(e); }
+}
+
+async function clearPending() {
+  if (!confirm('Delete all pending queue items? Active/verifying and already processed items will remain.')) return;
+  try {
+    const result = await api('/queue/clear-pending', { method: 'POST' });
+    await loadPage();
+    alert('Deleted ' + result.deleted + ' pending items.');
+  } catch (e) { fail(e); }
+}
+
+async function deleteAllQueue() {
+  if (!confirm('Delete all inactive queue items? Items in active or awaiting-cleanup batches will remain.')) return;
+  try {
+    const result = await api('/queue/delete-all', { method: 'POST' });
+    await loadPage();
+    alert('Deleted ' + result.deleted + ' queue items.');
+  } catch (e) { fail(e); }
+}
+
+async function deleteBatchLog(batch) {
+  if (!confirm('Delete log for batch #' + batch.id + '?')) return;
+  try {
+    await api('/batches/' + batch.id, { method: 'DELETE' });
+    await loadPage();
+  } catch (e) { fail(e); }
+}
+
+async function clearLog() {
+  if (!confirm('Clear all inactive batch logs? Active/sending batches and batches awaiting contact cleanup will remain.')) return;
+  try {
+    const result = await api('/batches/clear', { method: 'POST' });
+    await loadPage();
+    alert('Deleted ' + result.deleted + ' batch logs.');
+  } catch (e) { fail(e); }
 }
 
 async function sendTestEmail() {

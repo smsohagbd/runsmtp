@@ -7,7 +7,7 @@ use axum::{
     http::{header, HeaderMap, HeaderValue, StatusCode},
     middleware::{self, Next},
     response::{Html, IntoResponse, Redirect, Response},
-    routing::{get, patch, post},
+    routing::{delete, get, patch, post},
     Json, Router,
 };
 use serde::Deserialize;
@@ -50,7 +50,12 @@ fn router(state: Arc<AppState>) -> Router {
         .route("/accounts/{id}/test", post(test_account))
         .route("/queue/stats", get(queue_stats))
         .route("/queue/items", get(queue_items))
+        .route("/queue/items/{id}", delete(delete_queue_item))
+        .route("/queue/clear-pending", post(clear_pending))
+        .route("/queue/delete-all", post(delete_all_queue))
         .route("/batches", get(list_batches))
+        .route("/batches/{id}", delete(delete_batch_log))
+        .route("/batches/clear", post(clear_batch_log))
         .route("/queue/retry-failed", post(retry_failed))
         .route("/settings/verifier", get(get_verifier).put(save_verifier))
         .route("/settings/smtp", get(get_smtp).put(save_smtp))
@@ -431,6 +436,33 @@ async fn queue_items(
     })))
 }
 
+async fn delete_queue_item(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<i64>,
+) -> Result<Json<Value>, ApiError> {
+    let deleted = queue::delete_item(&state.pool, id)
+        .await
+        .map_err(ApiError::bad_request)?;
+    if !deleted {
+        return Err(ApiError::not_found("queue item not found"));
+    }
+    Ok(Json(json!({ "ok": true })))
+}
+
+async fn clear_pending(State(state): State<Arc<AppState>>) -> Result<Json<Value>, ApiError> {
+    let deleted = queue::clear_pending(&state.pool)
+        .await
+        .map_err(ApiError::internal)?;
+    Ok(Json(json!({ "deleted": deleted })))
+}
+
+async fn delete_all_queue(State(state): State<Arc<AppState>>) -> Result<Json<Value>, ApiError> {
+    let deleted = queue::delete_all_inactive(&state.pool)
+        .await
+        .map_err(ApiError::internal)?;
+    Ok(Json(json!({ "deleted": deleted })))
+}
+
 async fn list_batches(
     State(state): State<Arc<AppState>>,
     Query(query): Query<PageQuery>,
@@ -505,6 +537,26 @@ async fn retry_failed(State(state): State<Arc<AppState>>) -> Result<Json<Value>,
         .await
         .map_err(ApiError::internal)?;
     Ok(Json(json!({ "retried": count })))
+}
+
+async fn delete_batch_log(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<i64>,
+) -> Result<Json<Value>, ApiError> {
+    let deleted = queue::delete_batch(&state.pool, id)
+        .await
+        .map_err(ApiError::bad_request)?;
+    if !deleted {
+        return Err(ApiError::not_found("batch log not found"));
+    }
+    Ok(Json(json!({ "ok": true })))
+}
+
+async fn clear_batch_log(State(state): State<Arc<AppState>>) -> Result<Json<Value>, ApiError> {
+    let deleted = queue::clear_inactive_batches(&state.pool)
+        .await
+        .map_err(ApiError::internal)?;
+    Ok(Json(json!({ "deleted": deleted })))
 }
 
 async fn get_verifier(State(state): State<Arc<AppState>>) -> Result<Json<Value>, ApiError> {

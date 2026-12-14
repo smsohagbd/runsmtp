@@ -1,4 +1,4 @@
-use anyhow::Result;
+use anyhow::{bail, Result};
 use serde::Serialize;
 use sqlx::{FromRow, SqlitePool};
 
@@ -175,4 +175,101 @@ pub async fn retry_failed(pool: &SqlitePool) -> Result<u64> {
     .execute(pool)
     .await?;
     Ok(result.rows_affected())
+}
+
+pub async fn delete_item(pool: &SqlitePool, id: i64) -> Result<bool> {
+    let mut tx = pool.begin().await?;
+    let active: Option<(i64,)> = sqlx::query_as(
+        "SELECT b.id FROM queue q JOIN batches b ON b.id = q.batch_id
+         WHERE q.id = ? AND b.status IN ('creating', 'sending', 'sent')",
+    )
+    .bind(id)
+    .fetch_optional(&mut *tx)
+    .await?;
+    if active.is_some() {
+        bail!("cannot delete a queue item belonging to an active batch");
+    }
+
+    let result = sqlx::query("DELETE FROM queue WHERE id = ?")
+        .bind(id)
+        .execute(&mut *tx)
+        .await?;
+    prune_orphan_messages(&mut tx).await?;
+    tx.commit().await?;
+    Ok(result.rows_affected() > 0)
+}
+
+pub async fn clear_pending(pool: &SqlitePool) -> Result<u64> {
+    let mut tx = pool.begin().await?;
+    let result = sqlx::query("DELETE FROM queue WHERE status = 'pending' AND batch_id IS NULL")
+        .execute(&mut *tx)
+        .await?;
+    prune_orphan_messages(&mut tx).await?;
+    tx.commit().await?;
+    Ok(result.rows_affected())
+}
+
+pub async fn delete_all_inactive(pool: &SqlitePool) -> Result<u64> {
+    let mut tx = pool.begin().await?;
+    let result = sqlx::query(
+        "DELETE FROM queue
+         WHERE batch_id IS NULL OR NOT EXISTS (
+             SELECT 1 FROM batches b
+             WHERE b.id = queue.batch_id AND b.status IN ('creating', 'sending', 'sent')
+         )",
+    )
+    .execute(&mut *tx)
+    .await?;
+    prune_orphan_messages(&mut tx).await?;
+    tx.commit().await?;
+    Ok(result.rows_affected())
+}
+
+pub async fn delete_batch(pool: &SqlitePool, id: i64) -> Result<bool> {
+    let mut tx = pool.begin().await?;
+    let status: Option<(String,)> = sqlx::query_as("SELECT status FROM batches WHERE id = ?")
+        .bind(id)
+        .fetch_optional(&mut *tx)
+        .await?;
+    let Some((status,)) = status else {
+        return Ok(false);
+    };
+    if matches!(status.as_str(), "creating" | "sending" | "sent") {
+        bail!("cannot delete a batch while it is active or awaiting cleanup");
+    }
+
+    sqlx::query("UPDATE queue SET batch_id = NULL WHERE batch_id = ?")
+        .bind(id)
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query("DELETE FROM batches WHERE id = ?")
+        .bind(id)
+        .execute(&mut *tx)
+        .await?;
+    tx.commit().await?;
+    Ok(true)
+}
+
+pub async fn clear_inactive_batches(pool: &SqlitePool) -> Result<u64> {
+    let mut tx = pool.begin().await?;
+    sqlx::query(
+        "UPDATE queue SET batch_id = NULL WHERE batch_id IN (
+             SELECT id FROM batches WHERE status NOT IN ('creating', 'sending', 'sent')
+         )",
+    )
+    .execute(&mut *tx)
+    .await?;
+    let result =
+        sqlx::query("DELETE FROM batches WHERE status NOT IN ('creating', 'sending', 'sent')")
+            .execute(&mut *tx)
+            .await?;
+    tx.commit().await?;
+    Ok(result.rows_affected())
+}
+
+async fn prune_orphan_messages(tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>) -> Result<()> {
+    sqlx::query("DELETE FROM messages WHERE NOT EXISTS (SELECT 1 FROM queue WHERE queue.message_id = messages.id)")
+        .execute(&mut **tx)
+        .await?;
+    Ok(())
 }
