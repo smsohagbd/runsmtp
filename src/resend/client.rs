@@ -341,16 +341,42 @@ fn encode(value: &str) -> String {
 }
 
 pub fn ensure_unsubscribe(html: &str, text: &str) -> (String, String) {
+    ensure_unsubscribe_with_url(html, text, None)
+}
+
+pub fn ensure_unsubscribe_with_url(
+    html: &str,
+    text: &str,
+    unsubscribe_url: Option<&str>,
+) -> (String, String) {
     let has_unsubscribe = html.to_ascii_lowercase().contains("unsubscribe")
         || text.to_ascii_lowercase().contains("unsubscribe")
-        || html.contains(UNSUBSCRIBE_PLACEHOLDER);
+        || html.contains(UNSUBSCRIBE_PLACEHOLDER)
+        || unsubscribe_url.is_some_and(|url| html.contains(url) || text.contains(url));
     if has_unsubscribe {
         return (html.to_string(), text.to_string());
     }
 
+    let unsubscribe_url = unsubscribe_url.unwrap_or(UNSUBSCRIBE_PLACEHOLDER);
+    let html_url = escape_html_attribute(unsubscribe_url);
     let html = format!(
-        "{html}\n<p style=\"font-size:12px;color:#777\">Don&rsquo;t want these emails? <a href=\"{UNSUBSCRIBE_PLACEHOLDER}\">Unsubscribe</a></p>"
+        "{html}\n<p style=\"font-size:12px;color:#777\">Don&rsquo;t want these emails? <a href=\"{html_url}\">Unsubscribe</a></p>"
     );
-    let text = format!("{text}\n\nUnsubscribe: {UNSUBSCRIBE_PLACEHOLDER}");
+    let text = format!("{text}\n\nUnsubscribe: {unsubscribe_url}");
     (html, text)
+}
+
+pub fn unsubscribe_url_from_header(header: &str) -> Option<&str> {
+    header.split(',').find_map(|part| {
+        let candidate = part.trim().trim_start_matches('<').trim_end_matches('>');
+        (candidate.starts_with("https://") || candidate.starts_with("http://")).then_some(candidate)
+    })
+}
+
+fn escape_html_attribute(value: &str) -> String {
+    value
+        .replace('&', "&amp;")
+        .replace('"', "&quot;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
 }

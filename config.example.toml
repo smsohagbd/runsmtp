@@ -51,7 +51,7 @@ max_attempts = 5
 base_url = "https://api.resend.com"
 # Resend allows ~10 requests/sec per key; 100ms spacing = max 10/sec.
 min_interval_ms = 100
-inject_unsubscribe = true
+inject_unsubscribe = false
 # Signing secret from Resend Dashboard -> Webhooks (whsec_...). Used to verify
 # events sent to /webhooks/resend for the Tracking page.
 webhook_secret = ""

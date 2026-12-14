@@ -9,7 +9,10 @@ use crate::{
     queue::{self, BatchSpec, QueueItem},
     resend::{
         accounts::{self, Account},
-        client::{ensure_unsubscribe, BroadcastRequest, ResendClient},
+        client::{
+            ensure_unsubscribe_with_url, unsubscribe_url_from_header, BroadcastRequest,
+            ResendClient,
+        },
     },
     settings,
     verifier::{Verdict, Verifier},
@@ -402,7 +405,11 @@ async fn dispatch(state: &Arc<AppState>) -> Result<()> {
     }
 
     let (html, text) = if state.cfg.resend.inject_unsubscribe {
-        ensure_unsubscribe(&content.html, &content.text)
+        ensure_unsubscribe_with_url(
+            &content.html,
+            &content.text,
+            content.unsubscribe_url.as_deref(),
+        )
     } else {
         (content.html.clone(), content.text.clone())
     };
@@ -485,20 +492,29 @@ struct Content {
     subject: String,
     html: String,
     text: String,
+    unsubscribe_url: Option<String>,
 }
 
 async fn load_content(pool: &SqlitePool, message_id: i64) -> Result<Content> {
-    let row = sqlx::query_as::<_, (String, Option<String>, Option<String>)>(
-        "SELECT subject, html, text FROM messages WHERE id = ?",
+    let row = sqlx::query_as::<_, (String, Option<String>, Option<String>, String)>(
+        "SELECT subject, html, text, headers FROM messages WHERE id = ?",
     )
     .bind(message_id)
     .fetch_one(pool)
     .await?;
 
+    let headers: serde_json::Value = serde_json::from_str(&row.3).unwrap_or_default();
+    let unsubscribe_url = headers
+        .get("List-Unsubscribe")
+        .and_then(serde_json::Value::as_str)
+        .and_then(unsubscribe_url_from_header)
+        .map(str::to_string);
+
     Ok(Content {
         subject: row.0,
         html: row.1.unwrap_or_default(),
         text: row.2.unwrap_or_default(),
+        unsubscribe_url,
     })
 }
 

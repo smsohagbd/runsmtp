@@ -1,6 +1,9 @@
 use resend_relay::{
     config::ResendConfig,
-    resend::client::{ensure_unsubscribe, BroadcastRequest, ResendClient},
+    resend::client::{
+        ensure_unsubscribe, ensure_unsubscribe_with_url, unsubscribe_url_from_header,
+        BroadcastRequest, ResendClient,
+    },
 };
 use serde_json::json;
 use wiremock::matchers::{body_partial_json, header, method, path};
@@ -139,4 +142,33 @@ fn unsubscribe_footer_is_injected_once() {
     let (html, text) = ensure_unsubscribe("<p>Hello</p><a href=\"x\">Unsubscribe</a>", "Hello");
     assert_eq!(html, "<p>Hello</p><a href=\"x\">Unsubscribe</a>");
     assert_eq!(text, "Hello");
+}
+
+#[test]
+fn app_list_unsubscribe_url_is_used_instead_of_resend_placeholder() {
+    let url = unsubscribe_url_from_header(
+        "<mailto:leave@example.com>, <https://example.com/unsubscribe?id=42&source=email>",
+    )
+    .unwrap();
+    let (html, text) = ensure_unsubscribe_with_url("<p>Hello</p>", "Hello", Some(url));
+
+    assert!(html.contains("href=\"https://example.com/unsubscribe?id=42&amp;source=email\""));
+    assert!(text.contains("https://example.com/unsubscribe?id=42&source=email"));
+    assert!(!html.contains("RESEND_UNSUBSCRIBE_URL"));
+    assert!(!text.contains("RESEND_UNSUBSCRIBE_URL"));
+}
+
+#[test]
+fn existing_body_unsubscribe_link_is_preserved() {
+    let (html, text) = ensure_unsubscribe_with_url(
+        "<a href=\"https://example.com/unsubscribe?id=42\">Manage preferences</a>",
+        "Manage preferences",
+        Some("https://example.com/unsubscribe?id=42"),
+    );
+
+    assert_eq!(
+        html,
+        "<a href=\"https://example.com/unsubscribe?id=42\">Manage preferences</a>"
+    );
+    assert_eq!(text, "Manage preferences");
 }

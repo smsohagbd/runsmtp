@@ -128,7 +128,7 @@ impl Default for ResendConfig {
         Self {
             base_url: "https://api.resend.com".to_string(),
             min_interval_ms: 100,
-            inject_unsubscribe: true,
+            inject_unsubscribe: false,
             webhook_secret: String::new(),
         }
     }
