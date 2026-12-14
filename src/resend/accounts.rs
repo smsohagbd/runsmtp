@@ -158,6 +158,26 @@ pub async fn next_enabled(pool: &SqlitePool) -> Result<Option<Account>> {
         .find(|account| account.cooldown_until.is_none_or(|until| until <= now)))
 }
 
+pub async fn next_available(pool: &SqlitePool) -> Result<Option<Account>> {
+    let now = crate::now();
+    let account = sqlx::query_as::<_, Account>(
+        "SELECT accounts.* FROM accounts
+         WHERE enabled = 1
+           AND (cooldown_until IS NULL OR cooldown_until <= ?)
+           AND NOT EXISTS (
+               SELECT 1 FROM batches
+               WHERE batches.account_id = accounts.id
+                 AND batches.status IN ('creating', 'sending', 'sent')
+           )
+         ORDER BY COALESCE(last_used_at, 0) ASC, id ASC
+         LIMIT 1",
+    )
+    .bind(now)
+    .fetch_optional(pool)
+    .await?;
+    Ok(account)
+}
+
 pub async fn mark_used(pool: &SqlitePool, id: i64) -> Result<()> {
     let now = crate::now();
     sqlx::query(

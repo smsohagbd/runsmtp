@@ -214,18 +214,10 @@ async fn dispatch(state: &Arc<AppState>) -> Result<()> {
         return Ok(());
     };
 
-    let Some(account) = accounts::next_enabled(&state.pool).await? else {
-        warn!("no enabled resend account, batch not dispatched");
+    let Some(account) = accounts::next_available(&state.pool).await? else {
+        debug!("no available resend account, batch waits for an account to finish");
         return Ok(());
     };
-
-    if has_open_batch(&state.pool, account.id).await? {
-        debug!(
-            account_id = account.id,
-            "account still has an open batch, waiting"
-        );
-        return Ok(());
-    }
 
     let verifier_runtime =
         settings::verifier_runtime(&state.pool, &state.enc_key, &state.cfg.verifier).await?;
@@ -526,17 +518,6 @@ fn build_client(state: &Arc<AppState>, account: &Account) -> Result<ResendClient
         api_key,
         account.segment_id.clone(),
     ))
-}
-
-async fn has_open_batch(pool: &SqlitePool, account_id: i64) -> Result<bool> {
-    let count: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM batches
-         WHERE account_id = ? AND status IN ('creating', 'sending', 'sent')",
-    )
-    .bind(account_id)
-    .fetch_one(pool)
-    .await?;
-    Ok(count > 0)
 }
 
 async fn create_batch(state: &Arc<AppState>, account: &Account, spec: &BatchSpec) -> Result<i64> {

@@ -38,7 +38,7 @@ FIFO by id. Batch = first <=50 pending items that share ONE content_hash (a broa
 ### 3.4 Resend accounts (multiple, via config + admin API/UI)
 Fields: name, api_key (encrypted/at rest not logged), segment_id, from_address, reply_to, enabled, last_used_at, cooldown_until, fail_count.
 - Add/edit/disable/delete without restart.
-- **Rotation**: each minute pick next enabled account (round-robin by last_used_at, skip cooldown). If only 1 enabled -> always use it. On 429/401/quota error -> cooldown that account, try next.
+- **Rotation**: each minute pick next enabled account (round-robin by last_used_at, skip cooldown and accounts with an active batch). If only 1 enabled -> wait for its active batch to finish. On 429/401/quota error -> cooldown that account; use another available account on a later tick.
 - Each account has its OWN segment_id (segments belong to the account that owns the API key). Key must be a full-access key (sending-only keys fail on contacts/segments with 401 restricted_api_key).
 
 ### 3.5 Resend client (reqwest)
