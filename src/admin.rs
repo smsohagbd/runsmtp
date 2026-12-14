@@ -60,6 +60,10 @@ fn router(state: Arc<AppState>) -> Router {
         .route("/settings/verifier", get(get_verifier).put(save_verifier))
         .route("/settings/smtp", get(get_smtp).put(save_smtp))
         .route("/settings/batch", get(get_batch).put(save_batch))
+        .route(
+            "/settings/resend-unsubscribe",
+            get(get_resend_unsubscribe).put(save_resend_unsubscribe),
+        )
         .route("/verifier/test", post(test_verifier))
         .route("/test/send", post(send_test))
         .route("/tracking/summary", get(tracking_summary))
@@ -624,6 +628,25 @@ async fn save_batch(
         .await
         .map_err(ApiError::bad_request)?;
     get_batch(State(state)).await
+}
+
+async fn get_resend_unsubscribe(
+    State(state): State<Arc<AppState>>,
+) -> Result<Json<Value>, ApiError> {
+    let value = settings::resend_unsubscribe_settings(&state.pool)
+        .await
+        .map_err(ApiError::internal)?;
+    Ok(Json(json!({ "enabled": value.enabled })))
+}
+
+async fn save_resend_unsubscribe(
+    State(state): State<Arc<AppState>>,
+    Json(patch): Json<settings::ResendUnsubscribePatch>,
+) -> Result<Json<Value>, ApiError> {
+    settings::update_resend_unsubscribe(&state.pool, &patch)
+        .await
+        .map_err(ApiError::bad_request)?;
+    get_resend_unsubscribe(State(state)).await
 }
 
 #[derive(Deserialize)]

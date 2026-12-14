@@ -215,6 +215,18 @@
       </div>
 
       <div class="card">
+        <h2>Resend unsubscribe</h2>
+        <p class="muted" style="margin:0">When enabled, add Resend's per-recipient unsubscribe link to every broadcast.</p>
+        <form id="resendUnsubscribeForm">
+          <label class="switch"><input type="checkbox" name="enabled"> Add Resend unsubscribe link to broadcasts</label>
+          <div class="row">
+            <button class="primary" type="submit">Save unsubscribe setting</button>
+            <span id="resendUnsubscribeMsg" class="muted"></span>
+          </div>
+        </form>
+      </div>
+
+      <div class="card">
         <h2>Stalwart verifier</h2>
         <p class="muted" style="margin:0">Uses Stalwart's Email Delivery test: <code>/api/live/delivery/{email}</code> with HTTP Basic auth. The account needs the <code>LiveDeliveryTest</code> permission.</p>
         <form id="verifierForm">
@@ -302,7 +314,7 @@ async function loadPage() {
   else if (currentPage === 'log') tasks.push(loadBatches());
   else if (currentPage === 'tracking') tasks.push(loadTracking());
   else if (currentPage === 'accounts') tasks.push(loadAccounts());
-  else if (currentPage === 'settings') tasks.push(loadSmtp(), loadBatch(), loadVerifier());
+  else if (currentPage === 'settings') tasks.push(loadSmtp(), loadBatch(), loadVerifier(), loadResendUnsubscribe());
   for (const task of tasks) {
     try { await task; } catch (e) { fail(e); }
   }
@@ -571,6 +583,29 @@ async function loadBatch() {
   const value = await api('/settings/batch');
   $('batchForm').elements.size.value = value.size;
 }
+
+async function loadResendUnsubscribe() {
+  const value = await api('/settings/resend-unsubscribe');
+  $('resendUnsubscribeForm').elements.enabled.checked = value.enabled;
+}
+
+document.getElementById('resendUnsubscribeForm').addEventListener('submit', async (event) => {
+  event.preventDefault();
+  clearError();
+  const enabled = event.target.elements.enabled.checked;
+  try {
+    const value = await api('/settings/resend-unsubscribe', {
+      method: 'PUT',
+      body: JSON.stringify({ enabled }),
+    });
+    event.target.elements.enabled.checked = value.enabled;
+    $('resendUnsubscribeMsg').textContent = value.enabled ? 'Resend unsubscribe is on.' : 'Resend unsubscribe is off.';
+    $('resendUnsubscribeMsg').className = 'ok';
+  } catch (e) {
+    $('resendUnsubscribeMsg').textContent = '';
+    fail(e);
+  }
+});
 
 document.getElementById('batchForm').addEventListener('submit', async (event) => {
   event.preventDefault();

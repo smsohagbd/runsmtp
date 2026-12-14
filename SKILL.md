@@ -41,6 +41,7 @@ description: Use when working on this Rust SMTP-to-Resend-Broadcast relay (SMTP 
 - Verifier can be turned off in the dashboard; off means every recipient is accepted as valid. Its url/user/password/paths live in the `settings` table, seeded from config and re-read every tick.
 - Admin login is DB-backed and fixed by the code (`auth::ensure_default_admin` re-applies it each startup), with session cookie `relay_session`; `admin.token` is an optional machine-token fallback. Credentials are in `setup.md`.
 - SMTP username/password are DB settings too (password stored as an argon2 hash, changed from the dashboard, checked per AUTH so no restart). Empty hash = all AUTH rejected.
+- Resend unsubscribe injection is a DB-backed dashboard toggle, default off; on injects `{{{RESEND_UNSUBSCRIBE_URL}}}` into broadcast content.
 - Encryption key: explicit `security.encryption_key`, else auto-generated into `security.key_file` (`relay.key`, gitignored) on first run — no CLI step needed.
 - Each account has own api_key + segment_id and can rotate among its configured verified From addresses for each broadcast. Never log secrets.
 - SMTP replies 250 only after DB commit.

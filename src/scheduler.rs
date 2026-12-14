@@ -9,10 +9,7 @@ use crate::{
     queue::{self, BatchSpec, QueueItem},
     resend::{
         accounts::{self, Account},
-        client::{
-            ensure_unsubscribe_with_url, unsubscribe_url_from_header, BroadcastRequest,
-            ResendClient,
-        },
+        client::{inject_resend_unsubscribe, BroadcastRequest, ResendClient},
     },
     settings,
     verifier::{Verdict, Verifier},
@@ -396,12 +393,11 @@ async fn dispatch(state: &Arc<AppState>) -> Result<()> {
         );
     }
 
-    let (html, text) = if state.cfg.resend.inject_unsubscribe {
-        ensure_unsubscribe_with_url(
-            &content.html,
-            &content.text,
-            content.unsubscribe_url.as_deref(),
-        )
+    let unsubscribe_enabled = settings::resend_unsubscribe_settings(&state.pool)
+        .await?
+        .enabled;
+    let (html, text) = if unsubscribe_enabled {
+        inject_resend_unsubscribe(&content.html, &content.text)
     } else {
         (content.html.clone(), content.text.clone())
     };
@@ -427,7 +423,7 @@ async fn dispatch(state: &Arc<AppState>) -> Result<()> {
             subject: &content.subject,
             html: &html,
             text: &text,
-            reply_to: account.reply_to.as_deref(),
+            reply_to: content.reply_to.as_deref().or(account.reply_to.as_deref()),
             idempotency: &idempotency,
         })
         .await
@@ -488,7 +484,7 @@ struct Content {
     subject: String,
     html: String,
     text: String,
-    unsubscribe_url: Option<String>,
+    reply_to: Option<String>,
 }
 
 async fn load_content(pool: &SqlitePool, message_id: i64) -> Result<Content> {
@@ -500,17 +496,18 @@ async fn load_content(pool: &SqlitePool, message_id: i64) -> Result<Content> {
     .await?;
 
     let headers: serde_json::Value = serde_json::from_str(&row.3).unwrap_or_default();
-    let unsubscribe_url = headers
-        .get("List-Unsubscribe")
+    let reply_to = headers
+        .get("Reply-To")
         .and_then(serde_json::Value::as_str)
-        .and_then(unsubscribe_url_from_header)
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
         .map(str::to_string);
 
     Ok(Content {
         subject: row.0,
         html: row.1.unwrap_or_default(),
         text: row.2.unwrap_or_default(),
-        unsubscribe_url,
+        reply_to,
     })
 }
 

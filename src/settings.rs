@@ -10,6 +10,7 @@ use crate::{
 const KEY_SMTP_USERNAME: &str = "smtp.username";
 const KEY_SMTP_PASSWORD_HASH: &str = "smtp.password_hash";
 const KEY_BATCH_SIZE: &str = "batch.size";
+const KEY_RESEND_UNSUBSCRIBE: &str = "resend.unsubscribe_enabled";
 
 const KEY_ENABLED: &str = "verifier.enabled";
 const KEY_URL: &str = "verifier.url";
@@ -69,6 +70,10 @@ pub async fn seed(pool: &SqlitePool, cfg: &Config, enc_key: &[u8; 32]) -> Result
         (KEY_MAX_ATTEMPTS, verifier.max_attempts.to_string()),
         (KEY_SMTP_USERNAME, cfg.smtp.username.clone()),
         (KEY_BATCH_SIZE, cfg.batch.size.to_string()),
+        (
+            KEY_RESEND_UNSUBSCRIBE,
+            cfg.resend.inject_unsubscribe.to_string(),
+        ),
     ];
 
     for (key, value) in defaults {
@@ -151,6 +156,16 @@ pub struct BatchSettings {
     pub size: i64,
 }
 
+#[derive(Debug, Clone, Serialize)]
+pub struct ResendUnsubscribeSettings {
+    pub enabled: bool,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct ResendUnsubscribePatch {
+    pub enabled: bool,
+}
+
 pub async fn batch_settings(pool: &SqlitePool, fallback: i64) -> Result<BatchSettings> {
     let map = load(pool).await?;
     let size = map
@@ -166,6 +181,28 @@ pub async fn update_batch_size(pool: &SqlitePool, size: i64) -> Result<()> {
         bail!("batch size must be between 1 and 50");
     }
     set(pool, KEY_BATCH_SIZE, &size.to_string()).await
+}
+
+pub async fn resend_unsubscribe_settings(pool: &SqlitePool) -> Result<ResendUnsubscribeSettings> {
+    let map = load(pool).await?;
+    Ok(ResendUnsubscribeSettings {
+        enabled: map
+            .get(KEY_RESEND_UNSUBSCRIBE)
+            .map(|value| value == "true")
+            .unwrap_or(false),
+    })
+}
+
+pub async fn update_resend_unsubscribe(
+    pool: &SqlitePool,
+    patch: &ResendUnsubscribePatch,
+) -> Result<()> {
+    set(
+        pool,
+        KEY_RESEND_UNSUBSCRIBE,
+        if patch.enabled { "true" } else { "false" },
+    )
+    .await
 }
 
 pub async fn verifier_settings(pool: &SqlitePool) -> Result<VerifierSettings> {

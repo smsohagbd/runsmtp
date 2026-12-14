@@ -473,6 +473,9 @@ pub fn parse_message(raw: &str) -> ParsedMessage {
                     map.insert(name.to_string(), Value::String(value.to_string()));
                 }
             }
+            if let Some(reply_to) = raw_header(raw, "Reply-To") {
+                map.insert("Reply-To".to_string(), Value::String(reply_to));
+            }
 
             (subject, html, text, from, Value::Object(map))
         }
@@ -495,6 +498,33 @@ pub fn parse_message(raw: &str) -> ParsedMessage {
         headers,
         content_hash,
     }
+}
+
+fn raw_header(raw: &str, name: &str) -> Option<String> {
+    let mut current_name = String::new();
+    let mut current_value = String::new();
+    for line in raw.lines() {
+        if line.trim().is_empty() {
+            break;
+        }
+        if line.starts_with([' ', '\t']) {
+            if !current_name.is_empty() {
+                current_value.push(' ');
+                current_value.push_str(line.trim());
+            }
+            continue;
+        }
+
+        if current_name.eq_ignore_ascii_case(name) {
+            return Some(current_value.trim().to_string());
+        }
+        let (header_name, value) = line.split_once(':')?;
+        current_name = header_name.trim().to_string();
+        current_value = value.trim().to_string();
+    }
+    current_name
+        .eq_ignore_ascii_case(name)
+        .then(|| current_value.trim().to_string())
 }
 
 pub fn hash_content(from: &str, subject: &str, html: &str, text: &str) -> String {

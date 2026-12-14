@@ -161,3 +161,42 @@ async fn batch_size_is_seeded_and_validated() {
 
     pool.close().await;
 }
+
+#[tokio::test]
+async fn resend_unsubscribe_setting_is_off_by_default_and_can_be_toggled() {
+    let dir = tempdir().unwrap();
+    let pool = db::connect(&dir.path().join("relay.db")).await.unwrap();
+    let cfg = base_config();
+
+    settings::seed(&pool, &cfg, &key()).await.unwrap();
+    assert!(
+        !settings::resend_unsubscribe_settings(&pool)
+            .await
+            .unwrap()
+            .enabled
+    );
+
+    settings::update_resend_unsubscribe(&pool, &settings::ResendUnsubscribePatch { enabled: true })
+        .await
+        .unwrap();
+    assert!(
+        settings::resend_unsubscribe_settings(&pool)
+            .await
+            .unwrap()
+            .enabled
+    );
+
+    settings::update_resend_unsubscribe(
+        &pool,
+        &settings::ResendUnsubscribePatch { enabled: false },
+    )
+    .await
+    .unwrap();
+    assert!(
+        !settings::resend_unsubscribe_settings(&pool)
+            .await
+            .unwrap()
+            .enabled
+    );
+    pool.close().await;
+}

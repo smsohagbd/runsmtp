@@ -1,8 +1,8 @@
 use resend_relay::{
     config::ResendConfig,
     resend::client::{
-        ensure_unsubscribe, ensure_unsubscribe_with_url, unsubscribe_url_from_header,
-        BroadcastRequest, ResendClient,
+        ensure_unsubscribe, ensure_unsubscribe_with_url, inject_resend_unsubscribe,
+        unsubscribe_url_from_header, BroadcastRequest, ResendClient,
     },
 };
 use serde_json::json;
@@ -37,9 +37,11 @@ async fn creates_contact_segment_broadcast_and_reads_status() {
     Mock::given(method("POST"))
         .and(path("/broadcasts"))
         .and(header("idempotency-key", "relay-batch-7"))
-        .and(body_partial_json(
-            json!({ "name": "Resend Relay batch 7", "send": true }),
-        ))
+        .and(body_partial_json(json!({
+            "name": "Resend Relay batch 7",
+            "send": true,
+            "reply_to": "Replies <replies@example.com>"
+        })))
         .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "id": "broadcast-1" })))
         .mount(&server)
         .await;
@@ -69,7 +71,7 @@ async fn creates_contact_segment_broadcast_and_reads_status() {
             subject: "Hello",
             html: "<p>Hi</p>",
             text: "Hi",
-            reply_to: None,
+            reply_to: Some("Replies <replies@example.com>"),
             idempotency: "relay-batch-7",
         })
         .await
@@ -142,6 +144,17 @@ fn unsubscribe_footer_is_injected_once() {
     let (html, text) = ensure_unsubscribe("<p>Hello</p><a href=\"x\">Unsubscribe</a>", "Hello");
     assert_eq!(html, "<p>Hello</p><a href=\"x\">Unsubscribe</a>");
     assert_eq!(text, "Hello");
+}
+
+#[test]
+fn resend_unsubscribe_toggle_injects_resend_placeholder() {
+    let (html, text) = inject_resend_unsubscribe("<p>Hello</p>", "Hello");
+    assert!(html.contains("href=\"{{{RESEND_UNSUBSCRIBE_URL}}}\""));
+    assert!(text.contains("{{{RESEND_UNSUBSCRIBE_URL}}}"));
+
+    let (html, text) = inject_resend_unsubscribe(&html, &text);
+    assert_eq!(html.matches("RESEND_UNSUBSCRIBE_URL").count(), 1);
+    assert_eq!(text.matches("RESEND_UNSUBSCRIBE_URL").count(), 1);
 }
 
 #[test]

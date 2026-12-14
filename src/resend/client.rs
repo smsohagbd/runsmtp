@@ -344,6 +344,18 @@ pub fn ensure_unsubscribe(html: &str, text: &str) -> (String, String) {
     ensure_unsubscribe_with_url(html, text, None)
 }
 
+pub fn inject_resend_unsubscribe(html: &str, text: &str) -> (String, String) {
+    if html.contains(UNSUBSCRIBE_PLACEHOLDER) || text.contains(UNSUBSCRIBE_PLACEHOLDER) {
+        return (html.to_string(), text.to_string());
+    }
+
+    let html = format!(
+        "{html}\n<p style=\"font-size:12px;color:#777\">Don&rsquo;t want these emails? <a href=\"{UNSUBSCRIBE_PLACEHOLDER}\">Unsubscribe</a></p>"
+    );
+    let text = format!("{text}\n\nUnsubscribe: {UNSUBSCRIBE_PLACEHOLDER}");
+    (html, text)
+}
+
 pub fn ensure_unsubscribe_with_url(
     html: &str,
     text: &str,
