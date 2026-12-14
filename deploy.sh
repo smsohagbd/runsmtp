@@ -60,6 +60,13 @@ if grep -q '^bind = "0.0.0.0:1025"' "$INSTALL_DIR/config.toml"; then
   echo "==> Migrated SMTP bind 1025 -> 1035 in config.toml"
 fi
 
+# Disable the relay-generated unsubscribe footer on existing installations;
+# MailWizz already supplies its own unsubscribe link.
+if grep -q '^inject_unsubscribe = true$' "$INSTALL_DIR/config.toml"; then
+  sed -i 's/^inject_unsubscribe = true$/inject_unsubscribe = false/' "$INSTALL_DIR/config.toml"
+  echo "==> Disabled automatic unsubscribe footer in config.toml"
+fi
+
 SMTP_BIND="$(grep -m1 '^bind = ' "$INSTALL_DIR/config.toml" | cut -d'"' -f2)"
 
 # relay.db and relay.key are created by the app on first start and are kept.
