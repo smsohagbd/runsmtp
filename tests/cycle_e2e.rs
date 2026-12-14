@@ -187,6 +187,7 @@ async fn one_email_completes_the_resend_circle() {
             api_key: "re_test_key".to_string(),
             segment_id: "segment-1".to_string(),
             from_address: "Sender <send@example.com>".to_string(),
+            from_addresses: None,
             reply_to: None,
             enabled: Some(true),
         },

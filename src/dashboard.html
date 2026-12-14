@@ -28,13 +28,13 @@
   table { border-collapse: collapse; width: 100%; }
   th, td { text-align: left; padding: 6px 8px; border-bottom: 1px solid var(--line); vertical-align: top; }
   th { font-size: 11px; text-transform: uppercase; letter-spacing: .05em; opacity: .55; font-weight: 600; white-space: nowrap; }
-  input, select, button { font: inherit; padding: 6px 9px; border-radius: 7px; border: 1px solid rgba(127,127,127,.5); background: transparent; color: inherit; }
+  input, select, textarea, button { font: inherit; padding: 6px 9px; border-radius: 7px; border: 1px solid rgba(127,127,127,.5); background: transparent; color: inherit; }
   button { cursor: pointer; }
   button.primary { border-color: var(--accent); color: var(--accent); font-weight: 600; }
   button:disabled { opacity: .5; cursor: default; }
   .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 10px; margin-top: 12px; align-items: end; }
   .grid label { display: block; font-size: 11px; text-transform: uppercase; letter-spacing: .04em; opacity: .6; }
-  .grid input, .grid select { width: 100%; margin-top: 3px; }
+  .grid input, .grid select, .grid textarea { width: 100%; margin-top: 3px; }
   .row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-top: 12px; }
   .muted { opacity: .6; }
   .err { color: #dc2626; }
@@ -172,17 +172,18 @@
     <section class="page" id="page-accounts">
       <h1>Accounts</h1>
       <table>
-        <thead><tr><th>ID</th><th>Name</th><th>From</th><th>Segment</th><th>Enabled</th><th>Cooldown</th><th>Actions</th></tr></thead>
+        <thead><tr><th>ID</th><th>Name</th><th>From addresses (rotated per broadcast)</th><th>Segment</th><th>Enabled</th><th>Cooldown</th><th>Actions</th></tr></thead>
         <tbody id="accounts"></tbody>
       </table>
       <form id="accountForm" class="grid" onsubmit="addAccount(event)">
         <label>Name<input name="name" required></label>
         <label>API key (re_...)<input name="api_key" type="password" autocomplete="off" placeholder="re_... full access key"></label>
         <label>Segment ID<input name="segment_id" required></label>
-        <label>From address<input name="from_address" placeholder="Sender &lt;send@domain.com&gt;" required></label>
+        <label>From addresses (one per line)<textarea name="from_addresses" rows="3" placeholder="Sender &lt;send@domain.com&gt;" required></textarea></label>
         <label>Reply-to (optional)<input name="reply_to"></label>
         <div><button class="primary" type="submit">Add account</button></div>
       </form>
+      <p class="muted">Add one Resend-verified sender address per line. Each broadcast from this account uses the next address in rotation.</p>
     </section>
 
     <section class="page" id="page-settings">
@@ -462,7 +463,7 @@ async function loadAccounts() {
     const row = document.createElement('tr');
     cell(row, account.id);
     cell(row, account.name);
-    cell(row, account.from_address);
+    cell(row, (account.from_addresses || account.from_address).split('\n').join(' · '));
     cell(row, account.segment_id);
     cell(row, account.enabled ? 'yes' : 'no');
     cell(row, account.cooldown_until ? new Date(account.cooldown_until * 1000).toLocaleString() : '-');
@@ -501,7 +502,7 @@ function startEditAccount(account) {
   const form = $('accountForm');
   form.elements.name.value = account.name;
   form.elements.segment_id.value = account.segment_id;
-  form.elements.from_address.value = account.from_address;
+  form.elements.from_addresses.value = account.from_addresses || account.from_address;
   form.elements.reply_to.value = account.reply_to || '';
   form.elements.api_key.value = '';
   form.elements.api_key.placeholder = 'leave blank to keep the saved key';
@@ -524,10 +525,11 @@ async function addAccount(event) {
   clearError();
   const form = event.target;
   const payload = {};
-  for (const field of ['name', 'api_key', 'segment_id', 'from_address', 'reply_to']) {
+  for (const field of ['name', 'api_key', 'segment_id', 'from_addresses', 'reply_to']) {
     const value = form.elements[field].value.trim();
     if (value) payload[field] = value;
   }
+  payload.from_address = (payload.from_addresses || '').split(/\r?\n/).map(value => value.trim()).find(Boolean) || '';
   if (!editingAccountId && !payload.api_key) {
     fail(new Error('API key is required for a new account'));
     return;

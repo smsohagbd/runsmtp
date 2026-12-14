@@ -412,6 +412,10 @@ async fn dispatch(state: &Arc<AppState>) -> Result<()> {
     };
 
     let idempotency = format!("relay-batch-{batch_id}");
+    let Some(from_address) = accounts::next_from_address(&state.pool, account.id).await? else {
+        fail_batch(&state.pool, batch_id, "account has no From addresses").await?;
+        anyhow::bail!("account {} has no From addresses", account.id);
+    };
     let broadcast_name = format!(
         "Resend Relay - batch {batch_id} - {}",
         truncate(&content.subject, 90)
@@ -419,7 +423,7 @@ async fn dispatch(state: &Arc<AppState>) -> Result<()> {
     match client
         .create_broadcast(BroadcastRequest {
             name: &broadcast_name,
-            from: &account.from_address,
+            from: &from_address,
             subject: &content.subject,
             html: &html,
             text: &text,

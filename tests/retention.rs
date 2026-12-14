@@ -39,6 +39,7 @@ async fn prunes_only_old_removed_contacts_above_the_limit() {
             api_key: "re_test_key".to_string(),
             segment_id: "segment-1".to_string(),
             from_address: "Sender <send@example.com>".to_string(),
+            from_addresses: None,
             reply_to: None,
             enabled: Some(true),
         },

@@ -12,6 +12,8 @@ pub struct Account {
     pub api_key_enc: String,
     pub segment_id: String,
     pub from_address: String,
+    pub from_addresses: String,
+    pub from_address_index: i64,
     pub reply_to: Option<String>,
     pub enabled: i64,
     pub last_used_at: Option<i64>,
@@ -26,6 +28,8 @@ pub struct NewAccount {
     pub segment_id: String,
     pub from_address: String,
     #[serde(default)]
+    pub from_addresses: Option<String>,
+    #[serde(default)]
     pub reply_to: Option<String>,
     #[serde(default)]
     pub enabled: Option<bool>,
@@ -37,6 +41,7 @@ pub struct AccountPatch {
     pub api_key: Option<String>,
     pub segment_id: Option<String>,
     pub from_address: Option<String>,
+    pub from_addresses: Option<String>,
     pub reply_to: Option<String>,
     pub enabled: Option<bool>,
 }
@@ -54,18 +59,21 @@ pub async fn create(pool: &SqlitePool, key: &[u8; 32], new: &NewAccount) -> Resu
     if new.from_address.trim().is_empty() {
         bail!("from_address is required");
     }
+    let from_addresses =
+        normalize_from_addresses(new.from_addresses.as_deref().unwrap_or(&new.from_address))?;
 
     let now = crate::now();
     let encrypted = crypto::encrypt(key, &new.api_key)?;
     let result = sqlx::query(
         "INSERT INTO accounts
-         (name, api_key_enc, segment_id, from_address, reply_to, enabled, fail_count, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, 0, ?, ?)",
+         (name, api_key_enc, segment_id, from_address, from_addresses, reply_to, enabled, fail_count, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, ?)",
     )
     .bind(new.name.trim())
     .bind(encrypted)
     .bind(new.segment_id.trim())
     .bind(new.from_address.trim())
+    .bind(&from_addresses)
     .bind(new.reply_to.as_deref().map(str::trim))
     .bind(i64::from(new.enabled.unwrap_or(true)))
     .bind(now)
@@ -105,6 +113,11 @@ pub async fn update(
     let name = patch.name.clone().unwrap_or(current.name);
     let segment_id = patch.segment_id.clone().unwrap_or(current.segment_id);
     let from_address = patch.from_address.clone().unwrap_or(current.from_address);
+    let from_addresses = match &patch.from_addresses {
+        Some(value) => normalize_from_addresses(value)?,
+        None if patch.from_address.is_some() => normalize_from_addresses(&from_address)?,
+        None => current.from_addresses,
+    };
     let reply_to = match &patch.reply_to {
         Some(value) if value.trim().is_empty() => None,
         Some(value) => Some(value.clone()),
@@ -118,7 +131,7 @@ pub async fn update(
 
     sqlx::query(
         "UPDATE accounts
-         SET name = ?, api_key_enc = ?, segment_id = ?, from_address = ?, reply_to = ?,
+         SET name = ?, api_key_enc = ?, segment_id = ?, from_address = ?, from_addresses = ?, reply_to = ?,
              enabled = ?, updated_at = ?
          WHERE id = ?",
     )
@@ -126,6 +139,7 @@ pub async fn update(
     .bind(api_key_enc)
     .bind(segment_id)
     .bind(from_address)
+    .bind(from_addresses)
     .bind(reply_to)
     .bind(enabled)
     .bind(crate::now())
@@ -189,6 +203,52 @@ pub async fn mark_used(pool: &SqlitePool, id: i64) -> Result<()> {
     .execute(pool)
     .await?;
     Ok(())
+}
+
+pub async fn next_from_address(pool: &SqlitePool, id: i64) -> Result<Option<String>> {
+    let mut tx = pool.begin().await?;
+    let row: Option<(String, i64)> =
+        sqlx::query_as("SELECT from_addresses, from_address_index FROM accounts WHERE id = ?")
+            .bind(id)
+            .fetch_optional(&mut *tx)
+            .await?;
+    let Some((addresses, index)) = row else {
+        return Ok(None);
+    };
+
+    let addresses: Vec<&str> = addresses
+        .lines()
+        .map(str::trim)
+        .filter(|address| !address.is_empty())
+        .collect();
+    if addresses.is_empty() {
+        return Ok(None);
+    }
+    let selected = (index.rem_euclid(addresses.len() as i64)) as usize;
+    sqlx::query("UPDATE accounts SET from_address_index = ?, updated_at = ? WHERE id = ?")
+        .bind((selected + 1) as i64)
+        .bind(crate::now())
+        .bind(id)
+        .execute(&mut *tx)
+        .await?;
+    tx.commit().await?;
+    Ok(Some(addresses[selected].to_string()))
+}
+
+fn normalize_from_addresses(value: &str) -> Result<String> {
+    let mut addresses = Vec::new();
+    for address in value.lines().map(str::trim).filter(|s| !s.is_empty()) {
+        if !address.contains('@') {
+            bail!("each From address must contain an @ sign");
+        }
+        if !addresses.contains(&address) {
+            addresses.push(address);
+        }
+    }
+    if addresses.is_empty() {
+        bail!("at least one From address is required");
+    }
+    Ok(addresses.join("\n"))
 }
 
 pub async fn set_cooldown(pool: &SqlitePool, id: i64, seconds: i64, reason: &str) -> Result<()> {

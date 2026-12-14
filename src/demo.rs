@@ -100,6 +100,7 @@ pub async fn run_cycle() -> Result<CycleReport> {
             api_key: "re_demo_key".to_string(),
             segment_id: "segment-1".to_string(),
             from_address: "Demo Sender <demo@example.com>".to_string(),
+            from_addresses: None,
             reply_to: None,
             enabled: Some(true),
         },
