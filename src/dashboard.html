@@ -139,15 +139,19 @@
 
     <section class="page" id="page-tracking">
       <h1>Tracking</h1>
-      <p class="muted" style="margin:0">Open/click events arrive from Resend webhooks. Enable open/click tracking for the sending domain in Resend, and point its webhook at <code>/webhooks/resend</code>. Already-sent broadcasts are backfilled from Resend on startup (and with the button below).</p>
-      <div class="row" style="margin-top:10px">
+      <p class="muted" style="margin:0">Review engagement by period or choose an exact date. Export the currently selected view as a CSV for reporting.</p>
+      <div class="card tracking-toolbar" style="margin-top:14px">
+        <div class="grid" style="margin-top:0">
+          <label>View<select id="trackingView" onchange="setTrackingRange(this.value)">
+            <option value="daily">Today</option><option value="weekly">Last 7 days</option><option value="monthly">Last 30 days</option>
+          </select></label>
+          <label>Specific date<input id="trackingDate" type="date" onchange="setTrackingDate(this.value)"></label>
+          <div class="row" style="margin:0"><button class="primary" onclick="exportTracking()">Export CSV</button><button id="clearTrackingDate" onclick="setTrackingDate('')">Clear date</button></div>
+        </div>
+        <div class="row" style="margin-bottom:0">
         <button id="syncTrackingBtn" onclick="syncTracking()">Sync from Resend</button>
         <span id="syncMsg" class="muted"></span>
-      </div>
-      <div class="tabs" id="trackingTabs" style="margin-top:14px">
-        <button class="active" data-range="daily" onclick="setTrackingRange('daily')">Daily</button>
-        <button data-range="weekly" onclick="setTrackingRange('weekly')">Weekly</button>
-        <button data-range="monthly" onclick="setTrackingRange('monthly')">Monthly</button>
+        </div>
       </div>
       <div class="cards">
         <div class="stat"><div class="label">Opens</div><div class="value" id="trOpens">0</div></div>
@@ -156,7 +160,7 @@
         <div class="stat"><div class="label">Unique clicks</div><div class="value" id="trUniqueClicks">0</div></div>
       </div>
       <div class="card">
-        <h2>Contacts</h2>
+        <div class="row" style="justify-content:space-between;margin-top:0"><h2 style="margin:0">Engagement by contact</h2><span id="trackingPeriod" class="muted"></span></div>
         <table>
           <thead><tr><th>Email</th><th>Opens</th><th>Clicks</th><th>Last event</th><th>Links</th></tr></thead>
           <tbody id="trackingRows"></tbody>
@@ -263,6 +267,7 @@ let queuePageNo = 1;
 let logPageNo = 1;
 let trackingPageNo = 1;
 let trackingRange = 'daily';
+let trackingDate = '';
 let editingAccountId = null;
 
 async function api(path, options = {}) {
@@ -400,7 +405,7 @@ function logPage(delta) {
 }
 
 async function loadTracking() {
-  const query = 'range=' + trackingRange;
+  const query = 'range=' + trackingRange + (trackingDate ? '&date=' + encodeURIComponent(trackingDate) : '');
   const [summary, contacts] = await Promise.all([
     api('/tracking/summary?' + query),
     api('/tracking/contacts?' + query + '&page=' + trackingPageNo + '&per_page=20'),
@@ -410,6 +415,7 @@ async function loadTracking() {
   $('trUniqueOpens').textContent = summary.unique_opens;
   $('trClicks').textContent = summary.clicks;
   $('trUniqueClicks').textContent = summary.unique_clicks;
+  $('trackingPeriod').textContent = trackingDate ? trackingDate + ' (UTC)' : (trackingRange === 'daily' ? 'Today' : 'Last ' + (trackingRange === 'weekly' ? '7' : '30') + ' days');
 
   const body = $('trackingRows');
   body.replaceChildren();
@@ -438,9 +444,22 @@ async function loadTracking() {
 
 function setTrackingRange(range) {
   trackingRange = range;
+  trackingDate = '';
+  $('trackingDate').value = '';
   trackingPageNo = 1;
-  document.querySelectorAll('#trackingTabs button').forEach((el) => el.classList.toggle('active', el.dataset.range === range));
   loadTracking().catch(fail);
+}
+
+function setTrackingDate(date) {
+  trackingDate = date;
+  trackingPageNo = 1;
+  if (date) $('trackingView').value = 'daily';
+  loadTracking().catch(fail);
+}
+
+function exportTracking() {
+  const query = 'range=' + trackingRange + (trackingDate ? '&date=' + encodeURIComponent(trackingDate) : '');
+  window.location = '/tracking/export.csv?' + query;
 }
 
 function trackingPage(delta) {

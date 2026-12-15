@@ -68,6 +68,7 @@ fn router(state: Arc<AppState>) -> Router {
         .route("/test/send", post(send_test))
         .route("/tracking/summary", get(tracking_summary))
         .route("/tracking/contacts", get(tracking_contacts))
+        .route("/tracking/export.csv", get(tracking_export))
         .route("/tracking/sync", post(sync_tracking))
         .route_layer(middleware::from_fn_with_state(state.clone(), require_auth));
 
@@ -806,6 +807,7 @@ async fn send_test(
 #[derive(Deserialize)]
 struct TrackingQuery {
     range: Option<String>,
+    date: Option<String>,
     page: Option<i64>,
     per_page: Option<i64>,
 }
@@ -815,7 +817,7 @@ async fn tracking_summary(
     Query(query): Query<TrackingQuery>,
 ) -> Result<Json<Value>, ApiError> {
     let range = tracking::Range::parse(query.range.as_deref().unwrap_or("daily"));
-    let summary = tracking::summary(&state.pool, range)
+    let summary = tracking::summary_for(&state.pool, range, query.date.as_deref())
         .await
         .map_err(ApiError::internal)?;
     Ok(Json(
@@ -832,12 +834,39 @@ async fn tracking_contacts(
         page: query.page,
         per_page: query.per_page,
     });
-    let contacts = tracking::contacts(&state.pool, range, page, per_page)
-        .await
-        .map_err(ApiError::internal)?;
+    let contacts =
+        tracking::contacts_for(&state.pool, range, query.date.as_deref(), page, per_page)
+            .await
+            .map_err(ApiError::internal)?;
     Ok(Json(
         serde_json::to_value(contacts).map_err(ApiError::internal)?,
     ))
+}
+
+async fn tracking_export(
+    State(state): State<Arc<AppState>>,
+    Query(query): Query<TrackingQuery>,
+) -> Result<Response, ApiError> {
+    let range = tracking::Range::parse(query.range.as_deref().unwrap_or("daily"));
+    let csv = tracking::export_csv(&state.pool, range, query.date.as_deref())
+        .await
+        .map_err(ApiError::internal)?;
+    let filename = query
+        .date
+        .as_deref()
+        .map(|date| format!("tracking-{date}.csv"))
+        .unwrap_or_else(|| format!("tracking-{}.csv", range.as_str()));
+    let mut response = csv.into_response();
+    response.headers_mut().insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("text/csv; charset=utf-8"),
+    );
+    response.headers_mut().insert(
+        header::CONTENT_DISPOSITION,
+        HeaderValue::from_str(&format!("attachment; filename=\"{filename}\""))
+            .map_err(ApiError::internal)?,
+    );
+    Ok(response)
 }
 
 async fn sync_tracking(State(state): State<Arc<AppState>>) -> Result<Json<Value>, ApiError> {

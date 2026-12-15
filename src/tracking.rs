@@ -43,6 +43,25 @@ impl Range {
     }
 }
 
+fn bounds(range: Range, date: Option<&str>) -> (i64, i64) {
+    if let Some(date) = date {
+        let parts: Vec<_> = date.split('-').collect();
+        if parts.len() == 3 {
+            if let (Ok(year), Ok(month), Ok(day)) = (
+                parts[0].parse::<i64>(),
+                parts[1].parse::<i64>(),
+                parts[2].parse::<i64>(),
+            ) {
+                if (1..=12).contains(&month) && (1..=31).contains(&day) {
+                    let start = days_from_civil(year, month, day) * 86_400;
+                    return (start, start + 86_400);
+                }
+            }
+        }
+    }
+    (range.start(), crate::now() + 1)
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct DayStat {
     pub date: String,
@@ -118,7 +137,11 @@ pub async fn record(pool: &SqlitePool, event: &Event<'_>) -> Result<()> {
 }
 
 pub async fn summary(pool: &SqlitePool, range: Range) -> Result<Summary> {
-    let start = range.start();
+    summary_for(pool, range, None).await
+}
+
+pub async fn summary_for(pool: &SqlitePool, range: Range, date: Option<&str>) -> Result<Summary> {
+    let (start, end) = bounds(range, date);
 
     let row: (Option<i64>, Option<i64>, Option<i64>, Option<i64>) = sqlx::query_as(
         "SELECT
@@ -126,9 +149,10 @@ pub async fn summary(pool: &SqlitePool, range: Range) -> Result<Summary> {
            SUM(CASE WHEN event_type = 'email.clicked' THEN count ELSE 0 END),
            COUNT(DISTINCT CASE WHEN event_type = 'email.opened' THEN email END),
            COUNT(DISTINCT CASE WHEN event_type = 'email.clicked' THEN email END)
-         FROM tracking_events WHERE occurred_at >= ?",
+          FROM tracking_events WHERE occurred_at >= ? AND occurred_at < ?",
     )
     .bind(start)
+    .bind(end)
     .fetch_one(pool)
     .await?;
 
@@ -137,10 +161,11 @@ pub async fn summary(pool: &SqlitePool, range: Range) -> Result<Summary> {
            strftime('%Y-%m-%d', occurred_at, 'unixepoch') AS day,
            SUM(CASE WHEN event_type = 'email.opened' THEN count ELSE 0 END),
            SUM(CASE WHEN event_type = 'email.clicked' THEN count ELSE 0 END)
-         FROM tracking_events WHERE occurred_at >= ?
+          FROM tracking_events WHERE occurred_at >= ? AND occurred_at < ?
          GROUP BY day ORDER BY day",
     )
     .bind(start)
+    .bind(end)
     .fetch_all(pool)
     .await?;
 
@@ -168,15 +193,26 @@ pub async fn contacts(
     page: i64,
     per_page: i64,
 ) -> Result<ContactPage> {
-    let start = range.start();
+    contacts_for(pool, range, None, page, per_page).await
+}
+
+pub async fn contacts_for(
+    pool: &SqlitePool,
+    range: Range,
+    date: Option<&str>,
+    page: i64,
+    per_page: i64,
+) -> Result<ContactPage> {
+    let (start, end) = bounds(range, date);
     let page = page.max(1);
     let per_page = per_page.clamp(1, 100);
     let offset = (page - 1) * per_page;
 
     let total: i64 = sqlx::query_scalar(
-        "SELECT COUNT(DISTINCT email) FROM tracking_events WHERE occurred_at >= ?",
+        "SELECT COUNT(DISTINCT email) FROM tracking_events WHERE occurred_at >= ? AND occurred_at < ?",
     )
     .bind(start)
+    .bind(end)
     .fetch_one(pool)
     .await?;
 
@@ -187,12 +223,13 @@ pub async fn contacts(
                 MAX(occurred_at) AS last_event,
                 GROUP_CONCAT(DISTINCT CASE WHEN event_type = 'email.clicked' THEN link END) AS links
          FROM tracking_events
-         WHERE occurred_at >= ?
+          WHERE occurred_at >= ? AND occurred_at < ?
          GROUP BY email
          ORDER BY last_event DESC
          LIMIT ? OFFSET ?",
     )
     .bind(start)
+    .bind(end)
     .bind(per_page)
     .bind(offset)
     .fetch_all(pool)
@@ -220,6 +257,46 @@ pub async fn contacts(
         page,
         per_page,
     })
+}
+
+pub async fn export_csv(pool: &SqlitePool, range: Range, date: Option<&str>) -> Result<String> {
+    let (start, end) = bounds(range, date);
+    let rows = sqlx::query_as::<_, (String, i64, i64, i64, Option<String>)>(
+        "SELECT email,
+                SUM(CASE WHEN event_type = 'email.opened' THEN count ELSE 0 END),
+                SUM(CASE WHEN event_type = 'email.clicked' THEN count ELSE 0 END),
+                MAX(occurred_at),
+                GROUP_CONCAT(DISTINCT CASE WHEN event_type = 'email.clicked' THEN link END)
+         FROM tracking_events
+         WHERE occurred_at >= ? AND occurred_at < ?
+         GROUP BY email ORDER BY MAX(occurred_at) DESC",
+    )
+    .bind(start)
+    .bind(end)
+    .fetch_all(pool)
+    .await?;
+
+    let mut csv = String::from("email,opens,clicks,last_event,clicked_links\n");
+    for (email, opens, clicks, last_event, links) in rows {
+        let values = [
+            email,
+            opens.to_string(),
+            clicks.to_string(),
+            last_event.to_string(),
+            links.unwrap_or_default(),
+        ];
+        csv.push_str(&values.map(|value| csv_field(&value)).join(","));
+        csv.push('\n');
+    }
+    Ok(csv)
+}
+
+fn csv_field(value: &str) -> String {
+    if value.contains([',', '"', '\n', '\r']) {
+        format!("\"{}\"", value.replace('"', "\"\""))
+    } else {
+        value.to_string()
+    }
 }
 
 /// Pulls historical opens/clicks for one broadcast from Resend's recipients
