@@ -50,10 +50,12 @@ fn router(state: Arc<AppState>) -> Router {
         .route("/accounts/{id}/test", post(test_account))
         .route("/queue/stats", get(queue_stats))
         .route("/queue/items", get(queue_items))
+        .route("/queue/items/delete", post(delete_queue_items))
         .route("/queue/items/{id}", delete(delete_queue_item))
         .route("/queue/clear-pending", post(clear_pending))
         .route("/queue/delete-all", post(delete_all_queue))
         .route("/batches", get(list_batches))
+        .route("/batches/delete", post(delete_batches))
         .route("/batches/{id}", delete(delete_batch_log))
         .route("/batches/clear", post(clear_batch_log))
         .route("/queue/retry-failed", post(retry_failed))
@@ -371,27 +373,39 @@ async fn test_account(
 }
 
 #[derive(Deserialize)]
-struct PageQuery {
+struct DatePageQuery {
+    range: Option<String>,
+    date: Option<String>,
     page: Option<i64>,
     per_page: Option<i64>,
 }
 
-fn page_params(query: &PageQuery) -> (i64, i64, i64) {
-    let page = query.page.unwrap_or(1).max(1);
-    let per_page = query.per_page.unwrap_or(20).clamp(1, 100);
+#[derive(Deserialize)]
+struct IdsBody {
+    ids: Vec<i64>,
+}
+
+fn page_params(page_value: Option<i64>, per_page_value: Option<i64>) -> (i64, i64, i64) {
+    let page = page_value.unwrap_or(1).max(1);
+    let per_page = per_page_value.unwrap_or(20).clamp(1, 100);
     (page, per_page, (page - 1) * per_page)
 }
 
 async fn queue_items(
     State(state): State<Arc<AppState>>,
-    Query(query): Query<PageQuery>,
+    Query(query): Query<DatePageQuery>,
 ) -> Result<Json<Value>, ApiError> {
-    let (page, per_page, offset) = page_params(&query);
+    let (page, per_page, offset) = page_params(query.page, query.per_page);
 
-    let total: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM queue")
-        .fetch_one(&state.pool)
-        .await
-        .map_err(ApiError::internal)?;
+    let range = tracking::Range::parse(query.range.as_deref().unwrap_or("monthly"));
+    let (start, end) = tracking::period_bounds(range, query.date.as_deref());
+    let total: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM queue WHERE created_at >= ? AND created_at < ?")
+            .bind(start)
+            .bind(end)
+            .fetch_one(&state.pool)
+            .await
+            .map_err(ApiError::internal)?;
 
     let rows = sqlx::query_as::<
         _,
@@ -407,8 +421,10 @@ async fn queue_items(
         ),
     >(
         "SELECT id, email, status, batch_id, broadcast_id, error, attempts, created_at
-         FROM queue ORDER BY id DESC LIMIT ? OFFSET ?",
+         FROM queue WHERE created_at >= ? AND created_at < ? ORDER BY id DESC LIMIT ? OFFSET ?",
     )
+    .bind(start)
+    .bind(end)
     .bind(per_page)
     .bind(offset)
     .fetch_all(&state.pool)
@@ -441,6 +457,21 @@ async fn queue_items(
     })))
 }
 
+async fn delete_queue_items(
+    State(state): State<Arc<AppState>>,
+    Json(body): Json<IdsBody>,
+) -> Result<Json<Value>, ApiError> {
+    if body.ids.is_empty() || body.ids.len() > 500 {
+        return Err(ApiError::bad_request(
+            "select between 1 and 500 queue items",
+        ));
+    }
+    let deleted = queue::delete_items(&state.pool, &body.ids)
+        .await
+        .map_err(ApiError::bad_request)?;
+    Ok(Json(json!({ "deleted": deleted })))
+}
+
 async fn delete_queue_item(
     State(state): State<Arc<AppState>>,
     Path(id): Path<i64>,
@@ -470,14 +501,19 @@ async fn delete_all_queue(State(state): State<Arc<AppState>>) -> Result<Json<Val
 
 async fn list_batches(
     State(state): State<Arc<AppState>>,
-    Query(query): Query<PageQuery>,
+    Query(query): Query<DatePageQuery>,
 ) -> Result<Json<Value>, ApiError> {
-    let (page, per_page, offset) = page_params(&query);
+    let (page, per_page, offset) = page_params(query.page, query.per_page);
 
-    let total: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM batches")
-        .fetch_one(&state.pool)
-        .await
-        .map_err(ApiError::internal)?;
+    let range = tracking::Range::parse(query.range.as_deref().unwrap_or("monthly"));
+    let (start, end) = tracking::period_bounds(range, query.date.as_deref());
+    let total: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM batches WHERE created_at >= ? AND created_at < ?")
+            .bind(start)
+            .bind(end)
+            .fetch_one(&state.pool)
+            .await
+            .map_err(ApiError::internal)?;
 
     let rows = sqlx::query_as::<
         _,
@@ -490,12 +526,16 @@ async fn list_batches(
             Option<String>,
             i64,
             i64,
+            Option<String>,
         ),
     >(
         "SELECT b.id, b.account_id, b.status, b.content_hash, b.broadcast_id, b.error, b.created_at,
-                (SELECT COUNT(*) FROM queue q WHERE q.batch_id = b.id) AS recipients
-         FROM batches b ORDER BY b.id DESC LIMIT ? OFFSET ?",
+                (SELECT COUNT(*) FROM queue q WHERE q.batch_id = b.id) AS recipients,
+                (SELECT GROUP_CONCAT(q.email, ', ') FROM queue q WHERE q.batch_id = b.id) AS contacts
+         FROM batches b WHERE b.created_at >= ? AND b.created_at < ? ORDER BY b.id DESC LIMIT ? OFFSET ?",
     )
+    .bind(start)
+    .bind(end)
     .bind(per_page)
     .bind(offset)
     .fetch_all(&state.pool)
@@ -514,6 +554,7 @@ async fn list_batches(
                 error,
                 created_at,
                 recipients,
+                contacts,
             )| {
                 json!({
                     "id": id,
@@ -524,6 +565,7 @@ async fn list_batches(
                     "error": error,
                     "created_at": created_at,
                     "recipients": recipients,
+                    "contacts": contacts.unwrap_or_default(),
                 })
             },
         )
@@ -535,6 +577,19 @@ async fn list_batches(
         "page": page,
         "per_page": per_page,
     })))
+}
+
+async fn delete_batches(
+    State(state): State<Arc<AppState>>,
+    Json(body): Json<IdsBody>,
+) -> Result<Json<Value>, ApiError> {
+    if body.ids.is_empty() || body.ids.len() > 500 {
+        return Err(ApiError::bad_request("select between 1 and 500 batches"));
+    }
+    let deleted = queue::delete_batches(&state.pool, &body.ids)
+        .await
+        .map_err(ApiError::bad_request)?;
+    Ok(Json(json!({ "deleted": deleted })))
 }
 
 async fn retry_failed(State(state): State<Arc<AppState>>) -> Result<Json<Value>, ApiError> {
@@ -830,10 +885,7 @@ async fn tracking_contacts(
     Query(query): Query<TrackingQuery>,
 ) -> Result<Json<Value>, ApiError> {
     let range = tracking::Range::parse(query.range.as_deref().unwrap_or("daily"));
-    let (page, per_page, _) = page_params(&PageQuery {
-        page: query.page,
-        per_page: query.per_page,
-    });
+    let (page, per_page, _) = page_params(query.page, query.per_page);
     let contacts =
         tracking::contacts_for(&state.pool, range, query.date.as_deref(), page, per_page)
             .await

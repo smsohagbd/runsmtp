@@ -188,6 +188,16 @@ pub async fn delete_item(pool: &SqlitePool, id: i64) -> Result<bool> {
     Ok(result.rows_affected() > 0)
 }
 
+pub async fn delete_items(pool: &SqlitePool, ids: &[i64]) -> Result<u64> {
+    let mut deleted = 0;
+    for id in ids {
+        if delete_item(pool, *id).await? {
+            deleted += 1;
+        }
+    }
+    Ok(deleted)
+}
+
 pub async fn clear_pending(pool: &SqlitePool) -> Result<u64> {
     let mut tx = pool.begin().await?;
     let result = sqlx::query("DELETE FROM queue WHERE status = 'pending' AND batch_id IS NULL")
@@ -237,6 +247,16 @@ pub async fn delete_batch(pool: &SqlitePool, id: i64) -> Result<bool> {
         .await?;
     tx.commit().await?;
     Ok(true)
+}
+
+pub async fn delete_batches(pool: &SqlitePool, ids: &[i64]) -> Result<u64> {
+    let mut deleted = 0;
+    for id in ids {
+        if delete_batch(pool, *id).await? {
+            deleted += 1;
+        }
+    }
+    Ok(deleted)
 }
 
 pub async fn clear_inactive_batches(pool: &SqlitePool) -> Result<u64> {

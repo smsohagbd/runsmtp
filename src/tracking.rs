@@ -43,7 +43,7 @@ impl Range {
     }
 }
 
-fn bounds(range: Range, date: Option<&str>) -> (i64, i64) {
+pub fn period_bounds(range: Range, date: Option<&str>) -> (i64, i64) {
     if let Some(date) = date {
         let parts: Vec<_> = date.split('-').collect();
         if parts.len() == 3 {
@@ -141,7 +141,7 @@ pub async fn summary(pool: &SqlitePool, range: Range) -> Result<Summary> {
 }
 
 pub async fn summary_for(pool: &SqlitePool, range: Range, date: Option<&str>) -> Result<Summary> {
-    let (start, end) = bounds(range, date);
+    let (start, end) = period_bounds(range, date);
 
     let row: (Option<i64>, Option<i64>, Option<i64>, Option<i64>) = sqlx::query_as(
         "SELECT
@@ -203,7 +203,7 @@ pub async fn contacts_for(
     page: i64,
     per_page: i64,
 ) -> Result<ContactPage> {
-    let (start, end) = bounds(range, date);
+    let (start, end) = period_bounds(range, date);
     let page = page.max(1);
     let per_page = per_page.clamp(1, 100);
     let offset = (page - 1) * per_page;
@@ -260,7 +260,7 @@ pub async fn contacts_for(
 }
 
 pub async fn export_csv(pool: &SqlitePool, range: Range, date: Option<&str>) -> Result<String> {
-    let (start, end) = bounds(range, date);
+    let (start, end) = period_bounds(range, date);
     let rows = sqlx::query_as::<_, (String, i64, i64, i64, Option<String>)>(
         "SELECT email,
                 SUM(CASE WHEN event_type = 'email.opened' THEN count ELSE 0 END),

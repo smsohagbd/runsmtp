@@ -58,8 +58,8 @@
   <aside class="sidebar">
     <div class="brand">Resend Relay</div>
     <button class="nav active" data-page="overview" onclick="navigate('overview')">Overview</button>
-    <button class="nav" data-page="queue" onclick="navigate('queue')">Queue</button>
-    <button class="nav" data-page="log" onclick="navigate('log')">Log</button>
+    <button class="nav" data-page="queue" onclick="navigate('queue')">Log</button>
+    <button class="nav" data-page="log" onclick="navigate('log')">Queue</button>
     <button class="nav" data-page="tracking" onclick="navigate('tracking')">Tracking</button>
     <button class="nav" data-page="accounts" onclick="navigate('accounts')">Accounts</button>
     <button class="nav" data-page="settings" onclick="navigate('settings')">Settings</button>
@@ -94,8 +94,8 @@
       <div class="card">
         <h2>Quick links</h2>
         <div class="row" style="margin-top:0">
-          <button onclick="navigate('queue')">Queue</button>
-          <button onclick="navigate('log')">Log</button>
+          <button onclick="navigate('queue')">Log</button>
+          <button onclick="navigate('log')">Queue</button>
           <button onclick="navigate('tracking')">Tracking</button>
           <button onclick="navigate('accounts')">Accounts</button>
         </div>
@@ -103,7 +103,9 @@
     </section>
 
     <section class="page" id="page-queue">
-      <h1>Queue</h1>
+      <h1>Log</h1>
+      <p class="muted">Every recipient and its delivery status, newest first.</p>
+      <div class="row"><select id="queueRange" onchange="setQueueRange(this.value)"><option value="daily">Today</option><option value="weekly">Last 7 days</option><option value="monthly" selected>Last 30 days</option></select><input id="queueDate" type="date" onchange="setQueueDate(this.value)"><button onclick="setQueueDate('')">Clear date</button><button class="primary" onclick="deleteSelectedQueue()">Delete selected</button></div>
       <div id="queueStats" class="muted">Loading...</div>
       <div class="row">
         <button onclick="retryFailed()">Retry failed items</button>
@@ -112,7 +114,7 @@
         <button onclick="loadPage()">Refresh</button>
       </div>
       <table style="margin-top:12px">
-        <thead><tr><th>ID</th><th>Email</th><th>Status</th><th>Batch</th><th>Broadcast</th><th>Attempts</th><th>Error</th><th>Created</th><th>Action</th></tr></thead>
+        <thead><tr><th><input type="checkbox" onchange="toggleAll('queueRows', this.checked)"></th><th>ID</th><th>Email</th><th>Status</th><th>Batch</th><th>Broadcast</th><th>Attempts</th><th>Error</th><th>Created</th><th>Action</th></tr></thead>
         <tbody id="queueRows"></tbody>
       </table>
       <div class="row">
@@ -123,11 +125,11 @@
     </section>
 
     <section class="page" id="page-log">
-      <h1>Log</h1>
-      <p class="muted" style="margin:0">Every broadcast batch, newest first. The Contacts column is how many recipients were in that batch.</p>
-      <div class="row"><button onclick="clearLog()">Clear log</button><button onclick="loadPage()">Refresh</button></div>
+      <h1>Queue</h1>
+      <p class="muted" style="margin:0">Broadcast batches and the contacts included in each one.</p>
+      <div class="row"><select id="logRange" onchange="setLogRange(this.value)"><option value="daily">Today</option><option value="weekly">Last 7 days</option><option value="monthly" selected>Last 30 days</option></select><input id="logDate" type="date" onchange="setLogDate(this.value)"><button onclick="setLogDate('')">Clear date</button><button class="primary" onclick="deleteSelectedBatches()">Delete selected</button><button onclick="clearLog()">Clear queue</button><button onclick="loadPage()">Refresh</button></div>
       <table style="margin-top:12px">
-        <thead><tr><th>Batch</th><th>Account</th><th>Contacts</th><th>Status</th><th>Broadcast</th><th>Error</th><th>Created</th><th>Action</th></tr></thead>
+        <thead><tr><th><input type="checkbox" onchange="toggleAll('batches', this.checked)"></th><th>Batch</th><th>Account</th><th>Contacts</th><th>Status</th><th>Broadcast</th><th>Error</th><th>Created</th><th>Action</th></tr></thead>
         <tbody id="batches"></tbody>
       </table>
       <div class="row">
@@ -268,6 +270,10 @@ let logPageNo = 1;
 let trackingPageNo = 1;
 let trackingRange = 'daily';
 let trackingDate = '';
+let queueRange = 'monthly';
+let queueDate = '';
+let logRange = 'monthly';
+let logDate = '';
 let editingAccountId = null;
 
 async function api(path, options = {}) {
@@ -346,11 +352,13 @@ async function loadStats() {
 }
 
 async function loadQueue() {
-  const data = await api('/queue/items?page=' + queuePageNo + '&per_page=20');
+  const query = '&range=' + queueRange + (queueDate ? '&date=' + encodeURIComponent(queueDate) : '');
+  const data = await api('/queue/items?page=' + queuePageNo + '&per_page=20' + query);
   const body = $('queueRows');
   body.replaceChildren();
   for (const item of data.items) {
     const row = document.createElement('tr');
+    const select = document.createElement('td'); const checkbox = document.createElement('input'); checkbox.type = 'checkbox'; checkbox.dataset.id = item.id; checkbox.className = 'queue-select'; select.appendChild(checkbox); row.appendChild(select);
     cell(row, item.id);
     cell(row, item.email);
     cell(row, item.status);
@@ -376,14 +384,16 @@ function queuePage(delta) {
 }
 
 async function loadBatches() {
-  const data = await api('/batches?page=' + logPageNo + '&per_page=20');
+  const query = '&range=' + logRange + (logDate ? '&date=' + encodeURIComponent(logDate) : '');
+  const data = await api('/batches?page=' + logPageNo + '&per_page=20' + query);
   const body = $('batches');
   body.replaceChildren();
   for (const batch of data.items) {
     const row = document.createElement('tr');
+    const select = document.createElement('td'); const checkbox = document.createElement('input'); checkbox.type = 'checkbox'; checkbox.dataset.id = batch.id; checkbox.className = 'batch-select'; select.appendChild(checkbox); row.appendChild(select);
     cell(row, batch.id);
     cell(row, batch.account_id);
-    cell(row, batch.recipients);
+    const contacts = document.createElement('td'); contacts.textContent = batch.recipients + (batch.contacts ? ': ' + batch.contacts : ''); row.appendChild(contacts);
     cell(row, batch.status);
     cell(row, batch.broadcast_id || '-');
     cell(row, batch.error || '');
@@ -398,6 +408,15 @@ async function loadBatches() {
   $('logPrev').disabled = data.page <= 1;
   $('logNext').disabled = data.page >= pages;
 }
+
+function toggleAll(container, checked) { document.querySelectorAll('#' + container + ' input[type=checkbox]').forEach((input) => { input.checked = checked; }); }
+function selectedIds(selector) { return [...document.querySelectorAll(selector + ':checked')].map((input) => Number(input.dataset.id)); }
+async function deleteSelectedQueue() { const ids = selectedIds('.queue-select'); if (!ids.length) return alert('Select at least one recipient.'); if (!confirm('Delete selected recipients?')) return; try { const result = await api('/queue/items/delete', { method: 'POST', body: JSON.stringify({ ids }) }); alert('Deleted ' + result.deleted + ' recipient(s).'); loadQueue(); } catch (e) { fail(e); } }
+async function deleteSelectedBatches() { const ids = selectedIds('.batch-select'); if (!ids.length) return alert('Select at least one batch.'); if (!confirm('Delete selected batches? Active batches cannot be deleted.')) return; try { const result = await api('/batches/delete', { method: 'POST', body: JSON.stringify({ ids }) }); alert('Deleted ' + result.deleted + ' batch(es).'); loadBatches(); } catch (e) { fail(e); } }
+function setQueueRange(value) { queueRange = value; queueDate = ''; $('queueDate').value = ''; queuePageNo = 1; loadQueue().catch(fail); }
+function setQueueDate(value) { queueDate = value; if (value) { queueRange = 'daily'; $('queueRange').value = 'daily'; } queuePageNo = 1; loadQueue().catch(fail); }
+function setLogRange(value) { logRange = value; logDate = ''; $('logDate').value = ''; logPageNo = 1; loadBatches().catch(fail); }
+function setLogDate(value) { logDate = value; if (value) { logRange = 'daily'; $('logRange').value = 'daily'; } logPageNo = 1; loadBatches().catch(fail); }
 
 function logPage(delta) {
   logPageNo = Math.max(1, logPageNo + delta);
