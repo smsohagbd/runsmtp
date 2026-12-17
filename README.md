@@ -23,7 +23,7 @@ limit, so the relay keeps a small segment alive: it verifies addresses, adds a b
 ```bash
 cargo run
 ```
-Open <http://127.0.0.1:8080> and sign in. First run auto-creates `relay.key`; SMTP login,
+Open <http://127.0.0.1:9090> and sign in. First run auto-creates `relay.key`; SMTP login,
 verifier settings and Resend accounts are all configured from the dashboard.
 
 See [setup.md](setup.md) for the full step-by-step (Banglish) guide.
@@ -41,7 +41,7 @@ systemctl status resend-relay
 journalctl -u resend-relay -f
 ```
 
-Open ports `1035` (SMTP) and `8080` (dashboard) in your firewall / provider security group.
+Open ports `1035` (SMTP) and `9090` (dashboard) in your firewall / provider security group.
 
 ## Tests
 ```bash

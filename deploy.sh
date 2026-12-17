@@ -46,9 +46,9 @@ install -d -m 0755 "$INSTALL_DIR"
 install -m 0755 "$SCRIPT_DIR/target/release/${APP}" "$INSTALL_DIR/${APP}"
 
 if [[ ! -f "$INSTALL_DIR/config.toml" ]]; then
-  echo "==> First install: creating config.toml (dashboard bound to 0.0.0.0:8080)"
+  echo "==> First install: creating config.toml (dashboard bound to 0.0.0.0:9090)"
   install -m 0644 "$SCRIPT_DIR/config.example.toml" "$INSTALL_DIR/config.toml"
-  sed -i 's/^bind = "127.0.0.1:8080"/bind = "0.0.0.0:8080"/' "$INSTALL_DIR/config.toml"
+  sed -i 's/^bind = "127.0.0.1:9090"/bind = "0.0.0.0:9090"/' "$INSTALL_DIR/config.toml"
 else
   echo "==> Existing config.toml kept"
 fi
@@ -127,9 +127,9 @@ fi
 systemctl --no-pager --lines=0 status "$SERVICE" || true
 
 echo
-echo "Done. Dashboard: http://<server-ip>:8080"
+echo "Done. Dashboard: http://<server-ip>:9090"
 echo "SMTP bind: ${SMTP_BIND}"
 echo "Login: smsohag (see setup.md)"
-echo "Open ports 1035 and 8080 in your firewall / provider security group."
+echo "Open ports 1035 and 9090 in your firewall / provider security group."
 echo "Data (relay.db, relay.key, config.toml) lives in ${INSTALL_DIR} and survives updates."
 echo "Logs: journalctl -u ${SERVICE} -f"

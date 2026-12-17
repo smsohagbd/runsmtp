@@ -1,5 +1,5 @@
 # Bootstrap config. Everything can also be set from the admin dashboard.
-# Open http://127.0.0.1:8080 after `cargo run`; the first visit creates the
+# Open http://127.0.0.1:9090 after `cargo run`; the first visit creates the
 # admin login, then SMTP login, Stalwart verifier and Resend accounts are
 # all managed there. Env overrides: SMTP_BIND, SMTP_USERNAME,
 # SMTP_PASSWORD_HASH, QUEUE_MAX_SIZE, BATCH_SIZE, BATCH_INTERVAL_SECS,
@@ -29,9 +29,9 @@ interval_secs = 60
 path = "relay.db"
 
 [admin]
-bind = "127.0.0.1:8080"
+bind = "127.0.0.1:9090"
 # Optional machine token for scripts. The dashboard uses its own login account,
-# created on first visit (open http://127.0.0.1:8080).
+# created on first visit (open http://127.0.0.1:9090).
 token = ""
 
 [verifier]

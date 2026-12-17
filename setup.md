@@ -14,14 +14,14 @@ Project folder e:
 cargo run
 ```
 
-`config.toml` na thakleo cholbe (default: SMTP `0.0.0.0:1035`, admin `127.0.0.1:8080`, DB `relay.db`).
+`config.toml` na thakleo cholbe (default: SMTP `0.0.0.0:1035`, admin `127.0.0.1:9090`, DB `relay.db`).
 Prothom run e `relay.key` nijei create hoy (secrets encrypt korar jonno, gitignored).
 
 ## 3. Admin login (fixed)
 Browser e kholo:
 
 ```
-http://127.0.0.1:8080
+http://127.0.0.1:9090
 ```
 
 | Field | Value |
@@ -125,7 +125,7 @@ sudo bash deploy.sh
 Script ta:
 - Rust + build dependency install kore (na thakle)
 - release binary build kore `/opt/resend-relay/resend-relay` e install kore
-- first run e `config.toml` banay (dashboard `0.0.0.0:8080`)
+- first run e `config.toml` banay (dashboard `0.0.0.0:9090`)
 - `resend-relay.service` systemd unit likhe enable + start kore
 
 Update korte chaile abar `sudo bash deploy.sh` — binary rebuild + restart hobe, kintu
@@ -137,5 +137,5 @@ systemctl status resend-relay
 journalctl -u resend-relay -f
 ```
 
-Firewall / provider security group e port `1035` (SMTP) ar `8080` (dashboard) open koro.
+Firewall / provider security group e port `1035` (SMTP) ar `9090` (dashboard) open koro.
 Dashboard login: `smsohag` / `SOhag999@#`.
