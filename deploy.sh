@@ -60,6 +60,17 @@ if grep -q '^bind = "0.0.0.0:1025"' "$INSTALL_DIR/config.toml"; then
   echo "==> Migrated SMTP bind 1025 -> 1035 in config.toml"
 fi
 
+# The dashboard default changed from port 8080 to 9090. Migrate only the
+# known old default bindings; leave custom admin bindings untouched.
+if grep -q '^bind = "127.0.0.1:8080"' "$INSTALL_DIR/config.toml"; then
+  sed -i 's/^bind = "127.0.0.1:8080"/bind = "127.0.0.1:9090"/' "$INSTALL_DIR/config.toml"
+  echo "==> Migrated dashboard bind 127.0.0.1:8080 -> 127.0.0.1:9090 in config.toml"
+fi
+if grep -q '^bind = "0.0.0.0:8080"' "$INSTALL_DIR/config.toml"; then
+  sed -i 's/^bind = "0.0.0.0:8080"/bind = "0.0.0.0:9090"/' "$INSTALL_DIR/config.toml"
+  echo "==> Migrated dashboard bind 0.0.0.0:8080 -> 0.0.0.0:9090 in config.toml"
+fi
+
 # Disable the relay-generated unsubscribe footer on existing installations;
 # MailWizz already supplies its own unsubscribe link.
 if grep -q '^inject_unsubscribe = true$' "$INSTALL_DIR/config.toml"; then
