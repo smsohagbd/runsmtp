@@ -412,10 +412,7 @@ async fn dispatch(state: &Arc<AppState>) -> Result<()> {
         fail_batch(&state.pool, batch_id, "account has no From addresses").await?;
         anyhow::bail!("account {} has no From addresses", account.id);
     };
-    let broadcast_name = format!(
-        "Resend Relay - batch {batch_id} - {}",
-        truncate(&content.subject, 90)
-    );
+    let broadcast_name = format_broadcast_name(batch_id, &content.subject);
     match client
         .create_broadcast(BroadcastRequest {
             name: &broadcast_name,
@@ -611,10 +608,75 @@ fn escape_html(value: &str) -> String {
         .replace('>', "&gt;")
 }
 
-fn truncate(value: &str, max: usize) -> String {
-    let mut out: String = value.chars().take(max).collect();
-    if value.chars().count() > max {
-        out.push_str("...");
+const MAX_BROADCAST_NAME_LEN: usize = 70;
+
+fn format_broadcast_name(batch_id: i64, subject: &str) -> String {
+    let prefix = format!("Resend Relay - batch {batch_id} - ");
+    let prefix_len = prefix.chars().count();
+    if prefix_len >= MAX_BROADCAST_NAME_LEN {
+        return truncate(&prefix, MAX_BROADCAST_NAME_LEN);
     }
+    let subject = subject.trim();
+    if subject.is_empty() {
+        return prefix.trim_end_matches(" - ").to_string();
+    }
+    format!(
+        "{prefix}{}",
+        truncate(subject, MAX_BROADCAST_NAME_LEN - prefix_len)
+    )
+}
+
+fn truncate(value: &str, max: usize) -> String {
+    if value.chars().count() <= max {
+        return value.to_string();
+    }
+    if max <= 3 {
+        return value.chars().take(max).collect();
+    }
+    let mut out: String = value.chars().take(max - 3).collect();
+    out.push_str("...");
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn broadcast_name_respects_resend_70_char_limit() {
+        let subject = "8 Things Men Find Unattractive (But Won't Tell You)";
+        let name = format_broadcast_name(42, subject);
+        assert_eq!(name.chars().count(), MAX_BROADCAST_NAME_LEN);
+        assert!(name.starts_with("Resend Relay - batch 42 - "));
+        assert!(name.ends_with("..."));
+    }
+
+    #[test]
+    fn broadcast_name_keeps_short_and_exact_subjects() {
+        assert_eq!(
+            format_broadcast_name(7, "Hello"),
+            "Resend Relay - batch 7 - Hello"
+        );
+
+        let prefix = "Resend Relay - batch 7 - ";
+        let exact_subject = "a".repeat(MAX_BROADCAST_NAME_LEN - prefix.chars().count());
+        let exact_name = format_broadcast_name(7, &exact_subject);
+        assert_eq!(exact_name.chars().count(), MAX_BROADCAST_NAME_LEN);
+        assert!(!exact_name.ends_with("..."));
+
+        let over_subject = "a".repeat(MAX_BROADCAST_NAME_LEN - prefix.chars().count() + 1);
+        let over_name = format_broadcast_name(7, &over_subject);
+        assert_eq!(over_name.chars().count(), MAX_BROADCAST_NAME_LEN);
+        assert!(over_name.ends_with("..."));
+    }
+
+    #[test]
+    fn broadcast_name_handles_empty_and_unicode_subjects() {
+        assert_eq!(format_broadcast_name(5, "   "), "Resend Relay - batch 5");
+
+        let unicode = "é".repeat(100);
+        let name = format_broadcast_name(5, &unicode);
+        assert_eq!(name.chars().count(), MAX_BROADCAST_NAME_LEN);
+        assert!(name.ends_with("..."));
+    }
 }
