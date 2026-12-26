@@ -65,8 +65,8 @@ impl Source {
     }
 }
 
-/// Main tracking reads the verified view (webhook events whose timestamp is
-/// strictly after delivery/sent time). Resend history reads the imported
+/// Main tracking reads the verified view (webhook events from a later UTC
+/// minute than delivery/sent time). Resend history reads the imported
 /// aggregate counts, which have no per-event timestamps.
 #[derive(Debug, Clone)]
 pub struct Query {

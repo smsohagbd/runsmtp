@@ -83,8 +83,8 @@ Eta na korle Resend open/click event pathay na, tai webhook e kono real data ash
    - Click tracking on thakle email er link gulo `links.mail.example.com` diye rewrite hobe — eta normal.
    - Plain-text only email e open tracking hoy na; HTML body thakte hobe.
 
-**Note:** Apple Mail Privacy Protection, Gmail image proxy, corporate scanners etc. delivery er same second e bot open/click generate kore.
-Tai relay **Main tracking** e sudhu delivery time er pore (strictly later) asha open/click count kore.
+**Note:** Apple Mail Privacy Protection, Gmail image proxy, corporate scanners etc. delivery er same minute e bot open/click generate kore.
+Tai relay **Main tracking** e sudhu delivery time er **porer UTC minute** e asha open/click count kore (delivery time == open/click minute hole bad).
 
 ## 6. HTTPS domain (Cloudflare) + Resend webhook (A to Z)
 
@@ -170,8 +170,8 @@ Caddy port 9443 use koray server e onno kono service 9443 e na thakle hobe.
 
 Dashboard → **Tracking** e tin ta tab:
 
-- **Main tracking** — real webhook events. Opens/clicks count hoy sudhu jokhon event time delivery time er cheye strictly pore (delivery time na thakle sent time).
-  Delivery time == open/click time (same second) hole bot dhore bad; event time delivery er age hole o bad. Contact list e Opens, Clicks, Bounced, Complained column + date range + Export CSV. Summary cards e Opens, Clicks, Bounces, Complaints.
+- **Main tracking** — real webhook events. Opens/clicks count hoy sudhu jokhon event time delivery time er **porer UTC minute** e hoy (delivery time na thakle sent time).
+  Delivery minute == open/click minute hole bot dhore bad; event time delivery er age hole o bad. Contact list e Opens, Clicks, Bounced, Complained column + date range + Export CSV. Summary cards e Opens, Clicks, Bounces, Complaints.
 - **Link tracking** — kon link e koyta click, koyta unique contact, last click time. Same date range + Export CSV.
 - **Fetch from Resend** — purono broadcast er Resend API counts (`GET /broadcasts/:id/recipients?type=opened|clicked|bounced|complained`) import kore.
   Button: **Fetch from Resend**. Eta Resend er aggregate counts, event-wise timestamp nei tai Main tracking theke alada rakha hoy.
@@ -192,7 +192,7 @@ Tai dashboard Link tracking e asol destination link dekhabe, Acelle tracking ar 
 - `email.sent` / `email.delivered` webhook theke message id er time store hoy.
 - `email.opened` / `email.clicked` webhook er time `> delivered_at` (na thakle `> sent_at`) hole verified.
 - `email.bounced` / `email.complained` webhook direct Main tracking e Bounces/Complaints hisebe ashe (bot filter lage na).
-- Same second / before delivery / time na jana event Main tracking e dekhabe na.
+- Same minute as delivery / before delivery / time na jana event Main tracking e dekhabe na.
 - `Fetch from Resend` data kokhono Main tracking e mix hobe na.
 - Export CSV columns: `email,opens,clicks,bounced,complained,last_event,clicked_links`.
 
@@ -218,7 +218,7 @@ Setup:
 6. Test: campaign pathao → email open/click koro (delivery er pore, alada second e) → MailWizz campaign stats e open/click barbe.
    Relay log e `MailWizz tracking forward failed` asle API URL/key/permission check koro. Forward fail korle webhook 503 dey, Resend retry kore.
 
-**Note:** Forwarding only real (verified) events er jonno hoy — same-second bot open/click MailWizz e jay na.
+**Note:** Forwarding only real (verified) events er jonno hoy — same-minute bot open/click MailWizz e jay na.
 Agar HTML e MailWizz tracking URL na thake (tracking off / personalization nei), relay kichu forward korte parbe na.
 
 ## 9. MailWizz delivery server

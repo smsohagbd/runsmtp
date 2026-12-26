@@ -216,6 +216,29 @@ async fn webhook_filters_bot_events_and_forwards_only_real_ones_to_mailwizz() {
     .await
     .is_success());
 
+    // Same minute as delivery but later second: still bot/prefetch, excluded.
+    let same_minute_at = "2026-01-01T00:00:30Z";
+    assert!(post_event(
+        &client,
+        addr,
+        "msg_open_same_minute",
+        &payload("email.opened", same_minute_at, json!({}))
+    )
+    .await
+    .is_success());
+    assert!(post_event(
+        &client,
+        addr,
+        "msg_click_same_minute",
+        &payload(
+            "email.clicked",
+            same_minute_at,
+            json!({"click": {"link": MW_CLICK, "timestamp": same_minute_at}})
+        )
+    )
+    .await
+    .is_success());
+
     // After delivery: real open/click.
     assert!(post_event(
         &client,

@@ -141,7 +141,7 @@
 
     <section class="page" id="page-tracking">
       <h1>Tracking</h1>
-      <p class="muted" style="margin:0">Main tracking counts an open or click only when it happens after the email's delivery time, so same-second bot opens and clicks are ignored. Resend's historical counts are kept separately because they have no event timestamps.</p>
+      <p class="muted" style="margin:0">Main tracking counts an open or click only when it happens in a later UTC minute than the email's delivery time (fallback sent time), so same-minute bot opens and clicks are ignored. Resend's historical counts are kept separately because they have no event timestamps.</p>
       <div class="row" id="trackingTabs">
         <button id="trackingTabMain" class="primary" onclick="setTrackingTab('main')">Main tracking</button>
         <button id="trackingTabLinks" onclick="setTrackingTab('links')">Link tracking</button>

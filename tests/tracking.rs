@@ -65,12 +65,19 @@ fn main_query() -> Query {
     Query::new(tracking::Range::Daily)
 }
 
+/// A UTC minute boundary a few minutes in the past, so "same minute" and
+/// "next minute" events are deterministic regardless of the current second.
+fn base_minute() -> i64 {
+    let now = resend_relay::now();
+    (now / 60) * 60 - 600
+}
+
 #[tokio::test]
-async fn late_sent_webhook_excludes_only_same_second_open() {
+async fn late_sent_webhook_excludes_same_minute_open() {
     let dir = tempdir().unwrap();
     let pool = db::connect(&dir.path().join("relay.db")).await.unwrap();
-    let t = resend_relay::now() - 2;
-    for (id, at) in [("instant", t), ("later", t + 1)] {
+    let t = base_minute();
+    for (id, at) in [("instant", t), ("same-minute", t + 30), ("later", t + 60)] {
         record_event(
             &pool,
             id,
@@ -102,10 +109,10 @@ async fn late_sent_webhook_excludes_only_same_second_open() {
 }
 
 #[tokio::test]
-async fn same_second_open_as_delivery_is_excluded() {
+async fn same_minute_open_as_delivery_is_excluded() {
     let dir = tempdir().unwrap();
     let pool = db::connect(&dir.path().join("relay.db")).await.unwrap();
-    let t = resend_relay::now() - 100;
+    let t = base_minute();
     tracking::record_message_time(&pool, "a@example.com", MessageTime::Sent, t - 10)
         .await
         .unwrap();
@@ -113,7 +120,12 @@ async fn same_second_open_as_delivery_is_excluded() {
         .await
         .unwrap();
 
-    for (id, at) in [("bot", t), ("before", t - 1), ("real", t + 1)] {
+    for (id, at) in [
+        ("before", t - 1),
+        ("bot", t),
+        ("same-minute", t + 30),
+        ("real", t + 60),
+    ] {
         record_event(
             &pool,
             id,
@@ -137,7 +149,7 @@ async fn same_second_open_as_delivery_is_excluded() {
 async fn delivered_time_is_used_over_sent_time() {
     let dir = tempdir().unwrap();
     let pool = db::connect(&dir.path().join("relay.db")).await.unwrap();
-    let t = resend_relay::now() - 100;
+    let t = base_minute();
     tracking::record_message_time(&pool, "a@example.com", MessageTime::Sent, t - 30)
         .await
         .unwrap();
@@ -164,6 +176,25 @@ async fn delivered_time_is_used_over_sent_time() {
         0
     );
 
+    // Same minute as delivery: still a bot open.
+    record_event(
+        &pool,
+        "same-minute",
+        "email.opened",
+        "a@example.com",
+        None,
+        "webhook",
+        t + 30,
+    )
+    .await;
+    assert_eq!(
+        tracking::summary(&pool, &Query::new(tracking::Range::Weekly))
+            .await
+            .unwrap()
+            .opens,
+        0
+    );
+
     record_event(
         &pool,
         "after",
@@ -171,7 +202,7 @@ async fn delivered_time_is_used_over_sent_time() {
         "a@example.com",
         None,
         "webhook",
-        t + 5,
+        t + 60,
     )
     .await;
     assert_eq!(
@@ -184,15 +215,44 @@ async fn delivered_time_is_used_over_sent_time() {
 }
 
 #[tokio::test]
-async fn same_second_click_as_delivery_is_excluded() {
+async fn without_delivered_same_minute_as_sent_is_excluded() {
     let dir = tempdir().unwrap();
     let pool = db::connect(&dir.path().join("relay.db")).await.unwrap();
-    let t = resend_relay::now() - 100;
+    let t = base_minute();
+    tracking::record_message_time(&pool, "a@example.com", MessageTime::Sent, t + 10)
+        .await
+        .unwrap();
+    for (id, at) in [("same-minute", t + 30), ("next-minute", t + 60)] {
+        record_event(
+            &pool,
+            id,
+            "email.opened",
+            "a@example.com",
+            None,
+            "webhook",
+            at,
+        )
+        .await;
+    }
+    assert_eq!(
+        tracking::summary(&pool, &Query::new(tracking::Range::Weekly))
+            .await
+            .unwrap()
+            .opens,
+        1
+    );
+}
+
+#[tokio::test]
+async fn same_minute_click_as_delivery_is_excluded() {
+    let dir = tempdir().unwrap();
+    let pool = db::connect(&dir.path().join("relay.db")).await.unwrap();
+    let t = base_minute();
     tracking::record_message_time(&pool, "a@example.com", MessageTime::Delivered, t)
         .await
         .unwrap();
 
-    for (id, at) in [("bot", t), ("real", t + 2)] {
+    for (id, at) in [("bot", t), ("same-minute", t + 30), ("real", t + 60)] {
         record_event(
             &pool,
             id,
@@ -217,7 +277,7 @@ async fn same_second_click_as_delivery_is_excluded() {
 async fn main_tracking_is_separate_from_resend_history() {
     let dir = tempdir().unwrap();
     let pool = db::connect(&dir.path().join("relay.db")).await.unwrap();
-    let t = resend_relay::now() - 100;
+    let t = base_minute();
     tracking::record_message_time(&pool, "a@example.com", MessageTime::Delivered, t)
         .await
         .unwrap();
@@ -228,7 +288,7 @@ async fn main_tracking_is_separate_from_resend_history() {
         "a@example.com",
         None,
         "webhook",
-        t + 10,
+        t + 60,
     )
     .await;
     record_event(
@@ -288,7 +348,7 @@ async fn date_range_filters_by_inclusive_days() {
         ("next-day", next),
         ("day-before", day - 1),
     ] {
-        tracking::record_message_time(&pool, "a@example.com", MessageTime::Sent, at - 10)
+        tracking::record_message_time(&pool, "a@example.com", MessageTime::Sent, at - 60)
             .await
             .unwrap();
         record_event(
