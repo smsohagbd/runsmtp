@@ -8,6 +8,7 @@ mod mailwizz;
 pub mod queue;
 pub mod resend;
 pub mod retention;
+pub mod rewrite;
 pub mod scheduler;
 pub mod settings;
 pub mod smtp;

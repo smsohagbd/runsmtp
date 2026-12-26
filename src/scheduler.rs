@@ -396,13 +396,14 @@ async fn dispatch(state: &Arc<AppState>) -> Result<()> {
     let unsubscribe_enabled = settings::resend_unsubscribe_settings(&state.pool)
         .await?
         .enabled;
+    let (html, text) = crate::rewrite::prepare_content(&content.html, &content.text);
     let (html, text) = if unsubscribe_enabled {
-        inject_resend_unsubscribe(&content.html, &content.text)
+        inject_resend_unsubscribe(&html, &text)
     } else {
-        (content.html.clone(), content.text.clone())
+        (html, text)
     };
     let html = if html.trim().is_empty() {
-        format!("<pre>{}</pre>", escape_html(&content.text))
+        format!("<pre>{}</pre>", escape_html(&text))
     } else {
         html
     };

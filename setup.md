@@ -166,6 +166,14 @@ Dashboard → **Tracking** e tin ta tab:
 Date filter: `From date` / `To date` (UTC, inclusive) ba Quick range (Today / Last 7 days / Last 30 days / All time).
 Export CSV selected tab + selected date range er jonno download hoy.
 
+**Acelle / provider tracking replace (automatic):**
+Broadcast bananor age relay incoming HTML + text theke provider tracking bad dey (`src/rewrite.rs`):
+- `.../p/{token}/open` open tracking pixel ar hidden `transparent.gif` pixel remove kore
+- `.../p/{base64}/click/{token}` click URL er base64 decode kore asol destination URL bosay (HTML attribute + text duitatei)
+- Acelle unsubscribe link (`/c/.../unsubscribe/...`) ar normal asset/font link thake
+Tarpor Resend er nijer open pixel + click tracking (domain e tracking subdomain verified thakle) apply hoy.
+Tai dashboard Link tracking e asol destination link dekhabe, Acelle tracking ar use hobe na.
+
 **Rule summary (Main tracking):**
 - `email.sent` / `email.delivered` webhook theke message id er time store hoy.
 - `email.opened` / `email.clicked` webhook er time `> delivered_at` (na thakle `> sent_at`) hole verified.
@@ -252,6 +260,9 @@ sudo bash deploy.sh
 ```
 Prothom bar script hostname jiggesh korbe, e.g. `relay.example.com` dao (ba `sudo bash deploy.sh relay.example.com`).
 Hostname `/opt/resend-relay/domain` e save thake, tai porer deploy e ar jiggesh korbe na.
+Saved hostname ar Caddyfile already thik thakle Caddy setup step ta skip hoy (`Caddy already configured ... (skipped)`),
+tai code update korle shudhu relay binary restart hoy—Caddy abar setup hoy na.
+Hostname change korte chaile notun hostname pass koro: `sudo bash deploy.sh new.example.com`.
 
 Script ta:
 - Rust + build dependency install kore (na thakle)

@@ -20,6 +20,7 @@ description: Use when working on this Rust SMTP-to-Resend-Broadcast relay (SMTP 
 | 60s batch cycle | src/scheduler.rs |
 | Admin API + dashboard shell | src/admin.rs, src/dashboard.html |
 | Resend webhook + tracking stats | src/tracking.rs |
+| Provider tracking strip/rewrite | src/rewrite.rs |
 | Admin login/sessions | src/auth.rs |
 | DB settings (verifier toggle) | src/settings.rs |
 | Secret encryption | src/crypto.rs |
@@ -38,6 +39,7 @@ description: Use when working on this Rust SMTP-to-Resend-Broadcast relay (SMTP 
 - Historical opens/clicks/bounces/complaints are backfilled from Resend's `GET /broadcasts/:id/recipients?type=opened|clicked|bounced|complained` (per-recipient counts + clicked_links) via `tracking::sync_recent`/`sync_all` — auto on startup (last 90 days, 200 batches) and the "Fetch from Resend" button. Events use stable ids (`resend:<broadcast>:...`), `source = 'resend'`, and upsert `count`; they appear only in the separate "Fetch from Resend" view, never in main tracking.
 - Dashboard Tracking has Main tracking, Link tracking (clicks grouped by URL) and Fetch from Resend tabs; all support UTC from/to date range and CSV export (`type=links` for link CSV). Main/link read `dashboard_tracking_events`; Fetch reads `source='resend'`. Summary cards show opens/clicks/bounces/complaints; contacts and CSV include bounced/complained columns.
 - `deploy.sh` first run asks for the HTTPS hostname (saved in `/opt/resend-relay/domain`), installs Caddy and writes a reverse-proxy Caddyfile for it; first-install admin bind is `127.0.0.1:9090`.
+- Before creating a broadcast, `rewrite::prepare_content` strips Acelle/provider open pixels (`/p/{token}/open`, hidden `transparent.gif`) and unwraps `/p/{base64}/click/{token}` URLs to their real destinations in HTML and text, so Resend's own open/click tracking is used; unsubscribe and asset links are kept.
 - MailWizz forwarding (Settings, default off, requires webhook secret): only verified main events are forwarded; match original queue message by broadcast + email (unique message per recipient), extract campaign/subscriber/url hash from MailWizz `track-opening`/`track-url` URLs in stored HTML, call MailWizz API `GET {api_url}/campaigns/{c}/track-opening/{s}` or `.../track-url/{s}/{hash}` with `X-Api-Key`; webhook ids deduped in `mailwizz_forwarded`; failure returns 503 so Resend retries.
 - A new batch for an account only starts when that account has no creating/sending/sent batch; segment is cleared first.
 - Invalid = definitive verifier answer only; network errors retry up to `verifier.max_attempts`, then failed.

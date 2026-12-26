@@ -72,6 +72,16 @@ setup_caddy() {
   if [[ -z "$RELAY_HOSTNAME" ]]; then
     return 0
   fi
+  printf '%s\n' "$RELAY_HOSTNAME" >"$DOMAIN_FILE"
+  chown "$APP":"$APP" "$DOMAIN_FILE" 2>/dev/null || true
+  if command -v caddy >/dev/null 2>&1 \
+    && [[ -f /etc/caddy/Caddyfile ]] \
+    && grep -qxF "${RELAY_HOSTNAME} {" /etc/caddy/Caddyfile \
+    && grep -q "reverse_proxy 127.0.0.1:9090" /etc/caddy/Caddyfile \
+    && systemctl is-active --quiet caddy; then
+    echo "==> Caddy already configured for https://${RELAY_HOSTNAME} (skipped)"
+    return 0
+  fi
   echo "==> Configuring Caddy for https://${RELAY_HOSTNAME}"
   if ! install_caddy; then
     echo "WARNING: Caddy install failed. Install Caddy manually and proxy ${RELAY_HOSTNAME} -> 127.0.0.1:9090." >&2
@@ -87,8 +97,6 @@ ${RELAY_HOSTNAME} {
     reverse_proxy 127.0.0.1:9090
 }
 EOF
-  printf '%s\n' "$RELAY_HOSTNAME" >"$DOMAIN_FILE"
-  chown "$APP":"$APP" "$DOMAIN_FILE" 2>/dev/null || true
   systemctl enable caddy >/dev/null 2>&1 || true
   systemctl reload-or-restart caddy || systemctl start caddy
   sleep 1

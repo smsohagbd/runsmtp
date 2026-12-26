@@ -94,7 +94,11 @@ async fn send_mail(addr: SocketAddr) -> String {
     command(&mut writer, "Subject: End to end test").await;
     command(&mut writer, "Content-Type: text/html; charset=utf-8").await;
     command(&mut writer, "").await;
-    command(&mut writer, "<html><body><p>Hello</p></body></html>").await;
+    command(
+        &mut writer,
+        r#"<html><body><p>Hello</p><a href="https://app.fgmediallc.com/p/aHR0cHM6Ly93d3cueW91dHViZS5jb20vd2F0Y2g_dj0tNFdoYkV0dGcybw/click/tok">Watch</a><img src="https://app.fgmediallc.com/p/tok/open" width="0" height="0"><img src="https://app.fgmediallc.com/images/transparent.gif" data="X-Client-Message-Id: x" width="0" height="0" style="visibility:hidden"></body></html>"#,
+    )
+    .await;
     command(&mut writer, ".").await;
 
     let reply = read_response(&mut reader).await;
@@ -245,6 +249,21 @@ async fn one_email_completes_the_resend_circle() {
     assert!(
         !deleted.contains(&"/contacts/contact-1".to_string()),
         "contact must be kept after send (retention prunes later), saw {deleted:?}"
+    );
+
+    let broadcast = requests
+        .iter()
+        .find(|request| request.method.as_str() == "POST" && request.url.path() == "/broadcasts")
+        .expect("broadcast request should be sent");
+    let body: serde_json::Value = serde_json::from_slice(&broadcast.body).unwrap();
+    let html = body["html"].as_str().unwrap();
+    assert!(
+        html.contains("https://www.youtube.com/watch?v=-4WhbEttg2o"),
+        "provider click URL should be replaced by the real destination: {html}"
+    );
+    assert!(
+        !html.contains("app.fgmediallc.com/p/") && !html.contains("transparent.gif"),
+        "provider tracking URLs/pixels must be stripped: {html}"
     );
 
     let (removed_at, deleted_at): (Option<i64>, Option<i64>) = sqlx::query_as(
