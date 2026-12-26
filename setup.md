@@ -86,19 +86,25 @@ Eta na korle Resend open/click event pathay na, tai webhook e kono real data ash
 **Note:** Apple Mail Privacy Protection, Gmail image proxy, corporate scanners etc. delivery er same second e bot open/click generate kore.
 Tai relay **Main tracking** e sudhu delivery time er pore (strictly later) asha open/click count kore.
 
-## 6. HTTPS domain + Resend webhook (A to Z)
+## 6. HTTPS domain (Cloudflare) + Resend webhook (A to Z)
 
 Resend webhook sudhu public **HTTPS** URL e pathay. Local `http://ip:9090` e webhook ashe na.
-Permanent solution: akta domain/subdomain VPS er dike point kore Caddy diye HTTPS reverse proxy.
+Amra **Cloudflare** diye public HTTPS/SSL handle kori; server e Caddy shudhu **HTTP :9443** e reverse proxy kore.
+Tai server e Let's Encrypt/SSL certificate laga na, port 80/443 o laga na.
 
-### 6.1 Domain point koro
-1. DNS provider e `A` record add koro: `relay.example.com` → `<VPS public IP>` (TTL Auto/300).
-2. VPS provider er firewall/security group e port `80` ar `443` open koro.
-3. `1035` (SMTP) open rakho MailWizz er jonno; `9090` public e bondho rakhte paro (Caddy use korle dorkar nei).
+### 6.1 Domain point koro (Cloudflare)
+1. Cloudflare DNS e `A` record: `relay.example.com` → `<VPS public IP>`, Proxy status **Proxied (orange cloud)**.
+2. Cloudflare public HTTPS (`https://relay.example.com`) nijei provider kore.
+3. Origin e connection er jonno:
+   - **Origin Rule** (Recommended): hostname `relay.example.com` → Destination Port `9443`; Cloudflare SSL/TLS mode **Flexible** (origin HTTP) rakho.
+   - Ba **Cloudflare Tunnel (cloudflared)**: public hostname → `http://127.0.0.1:9443` (tahole firewall e 9443 khulbei na).
+4. VPS firewall/security group e port `9443` open koro (Cloudflare theke asha traffic er jonno) ar `1035` (SMTP) open rakho.
+   Caddy HTTPS na koray `80`/`443` khola lage na (server e onno service chalte pare).
+5. `9090` public e bondho rakho; sudhu Caddy `127.0.0.1:9090` e proxy korbe.
 
 ### 6.2 Caddy install + config (Ubuntu/Debian)
-`deploy.sh` first run e hostname ask kore, Caddy install kore, `/etc/caddy/Caddyfile` e apnar domain er reverse proxy auto set kore.
-Tai normally manual kichu korte hobe na — shudhu DNS `A` record ta server IP e point koro ar port 80/443 open koro.
+`deploy.sh` first run e hostname ask kore, Caddy install kore, `/etc/caddy/Caddyfile` e HTTP :9443 reverse proxy auto set kore.
+Tai normally manual kichu korte hobe na.
 Manual setup dorkar hole:
 ```bash
 sudo apt-get update
@@ -111,7 +117,12 @@ sudo apt-get install -y caddy
 
 `/etc/caddy/Caddyfile`:
 ```caddyfile
-relay.example.com {
+# resend-relay (managed by deploy.sh)
+{
+    auto_https off
+}
+
+http://:9443 {
     reverse_proxy 127.0.0.1:9090
 }
 ```
@@ -120,12 +131,12 @@ Reload:
 sudo systemctl reload caddy
 sudo systemctl status caddy
 ```
-Caddy nijei Let's Encrypt certificate issue kore (port 80/443 reachable thakle).
-Check: `curl https://relay.example.com/health` → `{"status":"ok"}`.
+Check server theke: `curl http://127.0.0.1:9443/health` → `{"status":"ok"}`
+Cloudflare hoye public: `curl https://relay.example.com/health` → `{"status":"ok"}`
 
 **Note:** `deploy.sh` first install e config.toml er admin bind `127.0.0.1:9090` rakhe, Caddy `127.0.0.1:9090` e proxy kore.
 Purono install e `0.0.0.0:9090` thakleo Caddy kaj korbe; chaile `[admin] bind = "127.0.0.1:9090"` kore restart koro.
-(Temporary test er jonno Cloudflare Tunnel ba ngrok o use korte paro, kintu permanent domain recommended.)
+Caddy port 9443 use koray server e onno kono service 9443 e na thakle hobe.
 
 ### 6.3 Resend webhook add koro
 1. Resend Dashboard → **Webhooks** → **Add Endpoint**.
@@ -267,12 +278,13 @@ Hostname change korte chaile notun hostname pass koro: `sudo bash deploy.sh new.
 Script ta:
 - Rust + build dependency install kore (na thakle)
 - release binary build kore `/opt/resend-relay/resend-relay` e install kore
-- first run e `config.toml` banay (dashboard `127.0.0.1:9090`, Caddy HTTPS diye expose hoy)
+- first run e `config.toml` banay (dashboard `127.0.0.1:9090`, Caddy HTTP :9443 diye expose hoy)
 - `resend-relay.service` systemd unit likhe enable + start kore
-- hostname diye Caddy install kore, `/etc/caddy/Caddyfile` e `reverse_proxy 127.0.0.1:9090` likhe Caddy enable/restart kore
-- print kore: dashboard URL + webhook URL `https://<hostname>/webhooks/resend`
+- hostname diye Caddy install kore, `/etc/caddy/Caddyfile` e `auto_https off` + `http://:9443 { reverse_proxy 127.0.0.1:9090 }` likhe Caddy enable/restart kore
+- print kore: dashboard URL + webhook URL `https://<hostname>/webhooks/resend` + origin `HTTP :9443`
 
-DNS e oi hostname er `A` record server IP e point koro ar firewall e port `80` + `443` open koro (Let's Encrypt certificate er jonno).
+Cloudflare e oi hostname point koro (Proxied) ar origin port `9443` e pathao (Origin Rule + SSL mode Flexible, ba Cloudflare Tunnel → `http://127.0.0.1:9443`).
+Server e SSL certificate laga na; firewall e port `9443` (Cloudflare theke) ar `1035` (SMTP) open koro. `80`/`443` laga na.
 Purono `Caddyfile` thakle backup `Caddyfile.bak.<timestamp>` banay.
 
 Update korte chaile abar `git pull && sudo bash deploy.sh` — binary rebuild + restart hobe, kintu
@@ -286,6 +298,6 @@ journalctl -u resend-relay -f
 journalctl -u caddy -f
 ```
 
-Firewall / provider security group e port `1035` (SMTP) ar `80`/`443` (Caddy HTTPS) open koro.
-`9090` public e na khule Caddy diye `https://relay.example.com` use koro.
+Firewall / provider security group e port `1035` (SMTP) ar `9443` (Caddy HTTP origin, Cloudflare theke) open koro.
+`9090` public e na khule Cloudflare + Caddy `https://relay.example.com` use koro.
 Dashboard login: `smsohag` / `SOhag999@#`.

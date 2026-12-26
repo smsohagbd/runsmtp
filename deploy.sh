@@ -76,24 +76,29 @@ setup_caddy() {
   chown "$APP":"$APP" "$DOMAIN_FILE" 2>/dev/null || true
   if command -v caddy >/dev/null 2>&1 \
     && [[ -f /etc/caddy/Caddyfile ]] \
-    && grep -qxF "${RELAY_HOSTNAME} {" /etc/caddy/Caddyfile \
+    && grep -q "auto_https off" /etc/caddy/Caddyfile \
+    && grep -q "http://:9443" /etc/caddy/Caddyfile \
     && grep -q "reverse_proxy 127.0.0.1:9090" /etc/caddy/Caddyfile \
     && systemctl is-active --quiet caddy; then
-    echo "==> Caddy already configured for https://${RELAY_HOSTNAME} (skipped)"
+    echo "==> Caddy already configured for HTTP :9443 behind Cloudflare (skipped)"
     return 0
   fi
-  echo "==> Configuring Caddy for https://${RELAY_HOSTNAME}"
+  echo "==> Configuring Caddy for HTTP :9443 (TLS handled by Cloudflare)"
   if ! install_caddy; then
-    echo "WARNING: Caddy install failed. Install Caddy manually and proxy ${RELAY_HOSTNAME} -> 127.0.0.1:9090." >&2
+    echo "WARNING: Caddy install failed. Install Caddy manually and proxy HTTP :9443 -> 127.0.0.1:9090." >&2
     return 0
   fi
   mkdir -p /etc/caddy
-  if [[ -f /etc/caddy/Caddyfile ]] && ! grep -q "resend-relay" /etc/caddy/Caddyfile; then
+  if [[ -f /etc/caddy/Caddyfile ]]; then
     cp /etc/caddy/Caddyfile "/etc/caddy/Caddyfile.bak.$(date +%s)"
   fi
-  cat >/etc/caddy/Caddyfile <<EOF
+  cat >/etc/caddy/Caddyfile <<'EOF'
 # resend-relay (managed by deploy.sh)
-${RELAY_HOSTNAME} {
+{
+    auto_https off
+}
+
+http://:9443 {
     reverse_proxy 127.0.0.1:9090
 }
 EOF
@@ -101,7 +106,7 @@ EOF
   systemctl reload-or-restart caddy || systemctl start caddy
   sleep 1
   if systemctl is-active --quiet caddy; then
-    echo "Caddy is active. Webhook URL: https://${RELAY_HOSTNAME}/webhooks/resend"
+    echo "Caddy is active on HTTP :9443. Public webhook URL: https://${RELAY_HOSTNAME}/webhooks/resend"
   else
     echo "WARNING: Caddy is not active. Check: journalctl -u caddy -n 50" >&2
   fi
@@ -233,12 +238,13 @@ echo
 if [[ -n "$RELAY_HOSTNAME" ]]; then
   echo "Done. Dashboard: https://${RELAY_HOSTNAME}"
   echo "Webhook URL: https://${RELAY_HOSTNAME}/webhooks/resend"
-  echo "DNS: point ${RELAY_HOSTNAME} A record to this server IP and open ports 80 + 443."
+  echo "Caddy origin: HTTP :9443 (no TLS on server); Cloudflare handles public SSL."
+  echo "Cloudflare: point ${RELAY_HOSTNAME} to this server and route origin to port 9443 (Origin Rule or Tunnel)."
 else
   echo "Done. Dashboard: http://<server-ip>:9090"
 fi
 echo "SMTP bind: ${SMTP_BIND}"
 echo "Login: smsohag (see setup.md)"
-echo "Open ports 1035 (SMTP) and 80/443 (Caddy HTTPS) in your firewall / provider security group."
+echo "Open port 1035 (SMTP) and 9443 (Caddy HTTP origin, allow Cloudflare) in your firewall / provider security group."
 echo "Data (relay.db, relay.key, config.toml, domain) lives in ${INSTALL_DIR} and survives updates."
 echo "Logs: journalctl -u ${SERVICE} -f"
