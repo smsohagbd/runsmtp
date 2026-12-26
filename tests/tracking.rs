@@ -1,13 +1,26 @@
-use resend_relay::{db, tracking};
+use resend_relay::{
+    db,
+    tracking::{self, MessageTime, Query, Source},
+};
 use tempfile::tempdir;
 
-async fn store(
+async fn record_event(
     pool: &sqlx::SqlitePool,
     event_id: &str,
     event_type: &str,
     email: &str,
     link: Option<&str>,
+    source: &str,
+    occurred_at: i64,
 ) {
+    if event_type == "email.opened" || event_type == "email.clicked" {
+        sqlx::query("INSERT OR IGNORE INTO tracking_event_messages(event_id,email_id) VALUES(?,?)")
+            .bind(event_id)
+            .bind(email)
+            .execute(pool)
+            .await
+            .unwrap();
+    }
     tracking::record(
         pool,
         &tracking::Event {
@@ -17,12 +30,288 @@ async fn store(
             broadcast_id: Some("broadcast-1"),
             link,
             subject: Some("hello"),
-            occurred_at: resend_relay::now(),
+            occurred_at,
             count: 1,
+            source,
         },
     )
     .await
     .unwrap();
+}
+
+async fn store(
+    pool: &sqlx::SqlitePool,
+    event_id: &str,
+    event_type: &str,
+    email: &str,
+    link: Option<&str>,
+) {
+    tracking::record_message_time(pool, email, MessageTime::Sent, resend_relay::now() - 60)
+        .await
+        .unwrap();
+    record_event(
+        pool,
+        event_id,
+        event_type,
+        email,
+        link,
+        "webhook",
+        resend_relay::now(),
+    )
+    .await;
+}
+
+fn main_query() -> Query {
+    Query::new(tracking::Range::Daily)
+}
+
+#[tokio::test]
+async fn late_sent_webhook_excludes_only_same_second_open() {
+    let dir = tempdir().unwrap();
+    let pool = db::connect(&dir.path().join("relay.db")).await.unwrap();
+    let t = resend_relay::now() - 2;
+    for (id, at) in [("instant", t), ("later", t + 1)] {
+        record_event(
+            &pool,
+            id,
+            "email.opened",
+            "a@example.com",
+            None,
+            "webhook",
+            at,
+        )
+        .await;
+    }
+    assert_eq!(
+        tracking::summary(&pool, &Query::new(tracking::Range::Weekly))
+            .await
+            .unwrap()
+            .opens,
+        0
+    );
+    tracking::record_message_time(&pool, "a@example.com", MessageTime::Sent, t)
+        .await
+        .unwrap();
+    assert_eq!(
+        tracking::summary(&pool, &Query::new(tracking::Range::Weekly))
+            .await
+            .unwrap()
+            .opens,
+        1
+    );
+}
+
+#[tokio::test]
+async fn same_second_open_as_delivery_is_excluded() {
+    let dir = tempdir().unwrap();
+    let pool = db::connect(&dir.path().join("relay.db")).await.unwrap();
+    let t = resend_relay::now() - 100;
+    tracking::record_message_time(&pool, "a@example.com", MessageTime::Sent, t - 10)
+        .await
+        .unwrap();
+    tracking::record_message_time(&pool, "a@example.com", MessageTime::Delivered, t)
+        .await
+        .unwrap();
+
+    for (id, at) in [("bot", t), ("before", t - 1), ("real", t + 1)] {
+        record_event(
+            &pool,
+            id,
+            "email.opened",
+            "a@example.com",
+            None,
+            "webhook",
+            at,
+        )
+        .await;
+    }
+
+    let summary = tracking::summary(&pool, &Query::new(tracking::Range::Weekly))
+        .await
+        .unwrap();
+    assert_eq!(summary.opens, 1);
+    assert_eq!(summary.unique_opens, 1);
+}
+
+#[tokio::test]
+async fn delivered_time_is_used_over_sent_time() {
+    let dir = tempdir().unwrap();
+    let pool = db::connect(&dir.path().join("relay.db")).await.unwrap();
+    let t = resend_relay::now() - 100;
+    tracking::record_message_time(&pool, "a@example.com", MessageTime::Sent, t - 30)
+        .await
+        .unwrap();
+    tracking::record_message_time(&pool, "a@example.com", MessageTime::Delivered, t)
+        .await
+        .unwrap();
+
+    // Between sent and delivered: still before delivery, so not real.
+    record_event(
+        &pool,
+        "between",
+        "email.opened",
+        "a@example.com",
+        None,
+        "webhook",
+        t - 5,
+    )
+    .await;
+    assert_eq!(
+        tracking::summary(&pool, &Query::new(tracking::Range::Weekly))
+            .await
+            .unwrap()
+            .opens,
+        0
+    );
+
+    record_event(
+        &pool,
+        "after",
+        "email.opened",
+        "a@example.com",
+        None,
+        "webhook",
+        t + 5,
+    )
+    .await;
+    assert_eq!(
+        tracking::summary(&pool, &Query::new(tracking::Range::Weekly))
+            .await
+            .unwrap()
+            .opens,
+        1
+    );
+}
+
+#[tokio::test]
+async fn same_second_click_as_delivery_is_excluded() {
+    let dir = tempdir().unwrap();
+    let pool = db::connect(&dir.path().join("relay.db")).await.unwrap();
+    let t = resend_relay::now() - 100;
+    tracking::record_message_time(&pool, "a@example.com", MessageTime::Delivered, t)
+        .await
+        .unwrap();
+
+    for (id, at) in [("bot", t), ("real", t + 2)] {
+        record_event(
+            &pool,
+            id,
+            "email.clicked",
+            "a@example.com",
+            Some("https://example.com/a"),
+            "webhook",
+            at,
+        )
+        .await;
+    }
+
+    let query = Query::new(tracking::Range::Weekly);
+    assert_eq!(tracking::summary(&pool, &query).await.unwrap().clicks, 1);
+    let links = tracking::links(&pool, &query, 1, 20).await.unwrap();
+    assert_eq!(links.total, 1);
+    assert_eq!(links.items[0].clicks, 1);
+    assert_eq!(links.items[0].unique_clicks, 1);
+}
+
+#[tokio::test]
+async fn main_tracking_is_separate_from_resend_history() {
+    let dir = tempdir().unwrap();
+    let pool = db::connect(&dir.path().join("relay.db")).await.unwrap();
+    let t = resend_relay::now() - 100;
+    tracking::record_message_time(&pool, "a@example.com", MessageTime::Delivered, t)
+        .await
+        .unwrap();
+    record_event(
+        &pool,
+        "live-open",
+        "email.opened",
+        "a@example.com",
+        None,
+        "webhook",
+        t + 10,
+    )
+    .await;
+    record_event(
+        &pool,
+        "resend:bc:opened:a@example.com",
+        "email.opened",
+        "a@example.com",
+        None,
+        "resend",
+        t,
+    )
+    .await;
+    record_event(
+        &pool,
+        "resend:bc:clicked:b@example.com",
+        "email.clicked",
+        "b@example.com",
+        Some("https://example.com/x"),
+        "resend",
+        t,
+    )
+    .await;
+
+    let main = Query::new(tracking::Range::Weekly);
+    let main_summary = tracking::summary(&pool, &main).await.unwrap();
+    assert_eq!(main_summary.opens, 1);
+    assert_eq!(main_summary.clicks, 0);
+    assert_eq!(main_summary.unique_opens, 1);
+    assert_eq!(
+        tracking::contacts(&pool, &main, 1, 20).await.unwrap().total,
+        1
+    );
+
+    let history = Query::new(tracking::Range::Weekly).with_source(Source::Resend);
+    let history_summary = tracking::summary(&pool, &history).await.unwrap();
+    assert_eq!(history_summary.opens, 1);
+    assert_eq!(history_summary.clicks, 1);
+    assert_eq!(history_summary.unique_opens, 1);
+    assert_eq!(history_summary.unique_clicks, 1);
+    let contacts = tracking::contacts(&pool, &history, 1, 20).await.unwrap();
+    assert_eq!(contacts.total, 2);
+    let links = tracking::links(&pool, &history, 1, 20).await.unwrap();
+    assert_eq!(links.total, 1);
+    assert_eq!(links.items[0].link, "https://example.com/x");
+    assert_eq!(links.items[0].clicks, 1);
+}
+
+#[tokio::test]
+async fn date_range_filters_by_inclusive_days() {
+    let dir = tempdir().unwrap();
+    let pool = db::connect(&dir.path().join("relay.db")).await.unwrap();
+    let day = 1_767_225_600i64; // 2026-01-01T00:00:00Z
+    let next = day + 86_400;
+    for (id, at) in [
+        ("start", day),
+        ("end", next - 1),
+        ("next-day", next),
+        ("day-before", day - 1),
+    ] {
+        tracking::record_message_time(&pool, "a@example.com", MessageTime::Sent, at - 10)
+            .await
+            .unwrap();
+        record_event(
+            &pool,
+            id,
+            "email.clicked",
+            "a@example.com",
+            Some("https://example.com/a"),
+            "webhook",
+            at,
+        )
+        .await;
+    }
+
+    let query =
+        Query::new(tracking::Range::Daily).with_dates(Some("2026-01-01"), Some("2026-01-01"));
+    let summary = tracking::summary(&pool, &query).await.unwrap();
+    assert_eq!(summary.clicks, 2);
+
+    let query =
+        Query::new(tracking::Range::Daily).with_dates(Some("2026-01-02"), Some("2026-01-02"));
+    let summary = tracking::summary(&pool, &query).await.unwrap();
+    assert_eq!(summary.clicks, 1);
 }
 
 #[tokio::test]
@@ -45,15 +334,13 @@ async fn aggregates_opens_clicks_and_links() {
     // Duplicate delivery of the same event must be ignored.
     store(&pool, "e1", "email.opened", "a@example.com", None).await;
 
-    let summary = tracking::summary(&pool, tracking::Range::Daily)
-        .await
-        .unwrap();
+    let summary = tracking::summary(&pool, &main_query()).await.unwrap();
     assert_eq!(summary.opens, 3);
     assert_eq!(summary.clicks, 2);
     assert_eq!(summary.unique_opens, 2);
     assert_eq!(summary.unique_clicks, 2);
 
-    let page = tracking::contacts(&pool, tracking::Range::Daily, 1, 20)
+    let page = tracking::contacts(&pool, &main_query(), 1, 20)
         .await
         .unwrap();
     assert_eq!(page.total, 2);
@@ -80,6 +367,128 @@ async fn aggregates_opens_clicks_and_links() {
 }
 
 #[tokio::test]
+async fn bounces_and_complaints_are_tracked_and_exported() {
+    let dir = tempdir().unwrap();
+    let pool = db::connect(&dir.path().join("relay.db")).await.unwrap();
+    let now = resend_relay::now();
+
+    record_event(
+        &pool,
+        "b1",
+        "email.bounced",
+        "a@example.com",
+        None,
+        "webhook",
+        now,
+    )
+    .await;
+    record_event(
+        &pool,
+        "c1",
+        "email.complained",
+        "a@example.com",
+        None,
+        "webhook",
+        now,
+    )
+    .await;
+
+    let summary = tracking::summary(&pool, &main_query()).await.unwrap();
+    assert_eq!(summary.bounces, 1);
+    assert_eq!(summary.complaints, 1);
+
+    let contacts = tracking::contacts(&pool, &main_query(), 1, 20)
+        .await
+        .unwrap();
+    let a = contacts
+        .items
+        .iter()
+        .find(|contact| contact.email == "a@example.com")
+        .unwrap();
+    assert_eq!(a.bounced, 1);
+    assert_eq!(a.complained, 1);
+
+    let csv = tracking::export_csv(&pool, &main_query()).await.unwrap();
+    let mut lines = csv.lines();
+    assert_eq!(
+        lines.next().unwrap(),
+        "email,opens,clicks,bounced,complained,last_event,clicked_links"
+    );
+    let row = lines.next().unwrap();
+    assert!(row.starts_with("a@example.com,0,0,1,1,"));
+}
+
+#[tokio::test]
+async fn link_tracking_aggregates_and_exports() {
+    let dir = tempdir().unwrap();
+    let pool = db::connect(&dir.path().join("relay.db")).await.unwrap();
+
+    store(
+        &pool,
+        "c1",
+        "email.clicked",
+        "a@example.com",
+        Some("https://example.com/one"),
+    )
+    .await;
+    store(
+        &pool,
+        "c2",
+        "email.clicked",
+        "a@example.com",
+        Some("https://example.com/one"),
+    )
+    .await;
+    store(
+        &pool,
+        "c3",
+        "email.clicked",
+        "b@example.com",
+        Some("https://example.com/one"),
+    )
+    .await;
+    store(
+        &pool,
+        "c4",
+        "email.clicked",
+        "a@example.com",
+        Some("https://example.com/two"),
+    )
+    .await;
+
+    let page = tracking::links(&pool, &main_query(), 1, 20).await.unwrap();
+    assert_eq!(page.total, 2);
+    let one = page
+        .items
+        .iter()
+        .find(|row| row.link == "https://example.com/one")
+        .unwrap();
+    assert_eq!(one.clicks, 3);
+    assert_eq!(one.unique_clicks, 2);
+    let two = page
+        .items
+        .iter()
+        .find(|row| row.link == "https://example.com/two")
+        .unwrap();
+    assert_eq!(two.clicks, 1);
+    assert_eq!(two.unique_clicks, 1);
+
+    let csv = tracking::export_links_csv(&pool, &main_query())
+        .await
+        .unwrap();
+    let mut lines = csv.lines();
+    assert_eq!(
+        lines.next().unwrap(),
+        "link,clicks,unique_clicks,last_click"
+    );
+    assert!(lines.any(|line| line.starts_with("https://example.com/one,3,2,")));
+
+    let contacts_csv = tracking::export_csv(&pool, &main_query()).await.unwrap();
+    assert!(contacts_csv
+        .starts_with("email,opens,clicks,bounced,complained,last_event,clicked_links\n"));
+}
+
+#[tokio::test]
 async fn contact_list_is_paginated() {
     let dir = tempdir().unwrap();
     let pool = db::connect(&dir.path().join("relay.db")).await.unwrap();
@@ -95,13 +504,13 @@ async fn contact_list_is_paginated() {
         .await;
     }
 
-    let first = tracking::contacts(&pool, tracking::Range::Daily, 1, 20)
+    let first = tracking::contacts(&pool, &main_query(), 1, 20)
         .await
         .unwrap();
     assert_eq!(first.total, 25);
     assert_eq!(first.items.len(), 20);
 
-    let second = tracking::contacts(&pool, tracking::Range::Daily, 2, 20)
+    let second = tracking::contacts(&pool, &main_query(), 2, 20)
         .await
         .unwrap();
     assert_eq!(second.items.len(), 5);
@@ -150,6 +559,28 @@ async fn backfills_historical_recipients_from_resend() {
         .mount(&server)
         .await;
 
+    Mock::given(method("GET"))
+        .and(path("/broadcasts/b1/recipients"))
+        .and(query_param("type", "bounced"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "object": "list",
+            "has_more": false,
+            "data": [{ "id": "b1", "email": "a@example.com", "bounce_type": "permanent" }]
+        })))
+        .mount(&server)
+        .await;
+
+    Mock::given(method("GET"))
+        .and(path("/broadcasts/b1/recipients"))
+        .and(query_param("type", "complained"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "object": "list",
+            "has_more": false,
+            "data": [{ "id": "m1", "email": "b@example.com" }]
+        })))
+        .mount(&server)
+        .await;
+
     let client = ResendClient::new(
         &ResendConfig {
             base_url: server.uri(),
@@ -166,36 +597,46 @@ async fn backfills_historical_recipients_from_resend() {
     let stored = tracking::sync_broadcast(&pool, &client, "b1", occurred_at)
         .await
         .unwrap();
-    assert_eq!(stored, 3);
+    assert_eq!(stored, 5);
 
     // Re-running must not double count.
     tracking::sync_broadcast(&pool, &client, "b1", occurred_at)
         .await
         .unwrap();
 
-    let summary = tracking::summary(&pool, tracking::Range::Daily)
+    // Resend history never leaks into main tracking.
+    let main = tracking::summary(&pool, &Query::new(tracking::Range::Daily))
         .await
         .unwrap();
+    assert_eq!(main.opens, 0);
+    assert_eq!(main.clicks, 0);
+    assert_eq!(main.bounces, 0);
+    assert_eq!(main.complaints, 0);
+
+    let history = Query::new(tracking::Range::Daily).with_source(Source::Resend);
+    let summary = tracking::summary(&pool, &history).await.unwrap();
     assert_eq!(summary.opens, 3);
     assert_eq!(summary.clicks, 3);
+    assert_eq!(summary.bounces, 1);
+    assert_eq!(summary.complaints, 1);
     assert_eq!(summary.unique_opens, 1);
     assert_eq!(summary.unique_clicks, 2);
 
-    let contacts = tracking::contacts(&pool, tracking::Range::Daily, 1, 20)
-        .await
-        .unwrap();
+    let contacts = tracking::contacts(&pool, &history, 1, 20).await.unwrap();
     let a = contacts
         .items
         .iter()
         .find(|contact| contact.email == "a@example.com")
         .unwrap();
     assert_eq!(a.links, vec!["https://example.com/x".to_string()]);
+    assert_eq!(a.bounced, 1);
     let b = contacts
         .items
         .iter()
         .find(|contact| contact.email == "b@example.com")
         .unwrap();
     assert!(b.links.is_empty());
+    assert_eq!(b.complained, 1);
 
     pool.close().await;
 }

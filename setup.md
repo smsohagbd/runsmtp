@@ -6,6 +6,7 @@ Kono CLI secret banate hobe na. Shudhu run koro, tarpor browser theke sob setup.
 - Rust toolchain (`rustc`, `cargo`) install thakte hobe.
 - Windows e MSVC/GNU linker thakte hobe (`rustup default stable-msvc` ba `stable-gnu` + gcc).
 - MailWizz ak jaygay theke SMTP connect korte parbe (same machine ba LAN).
+- Webhook er jonno akta public domain + HTTPS (VPS hole section 6 dekho).
 
 ## 2. Run
 Project folder e:
@@ -33,7 +34,7 @@ Ei account code e fixed — prottek startup e abar set hoy, tai login always kaj
 (Poralekha: code e hardcoded credential, tai public server e expose korio na.)
 
 ## 4. Dashboard theke setup
-Login korar por nicher card gulо fill koro:
+Login korar por nicher card gulo fill koro:
 
 1. **SMTP intake**
    - `MailWizz username` (e.g. `mailwizz`)
@@ -49,7 +50,7 @@ Login korar por nicher card gulо fill koro:
    - Username / Password: Stalwart admin account, jeta `LiveDeliveryTest` permission pay
    - `Verify addresses with Stalwart` checkbox = on/off
    - Save → `Check login` (`/api/token/delivery`) diye credential+permission verify koro, `Test verifier` e ekta email diye verdict dekho (`valid` / `invalid` / `retry`)
-   - Off korle kono verification hobe na, sob recipient valid dhora hobe.  
+   - Off korle kono verification hobe na, sob recipient valid dhora hobe.
    - Logic: SSE stream e `rcptToSuccess` = valid, `rcptToError` = invalid; TLS/DANE error gulo ignore, verdict na pele retry.
    - **Note**: verification tokhon e hoy jokhon ekta batch dispatch hoy. Toggle korar age already dispatch hoye jawa batch ar broadcast e eta apply hoy na. Prottek recipient er verdict ekhon log e dekhabe (`verifier accepted/rejected ...`), ar Queue table er `error` column e invalid/retry reason thakbe.
 
@@ -63,44 +64,171 @@ Login korar por nicher card gulо fill koro:
    - Eta apnar configured Resend account + segment diye **asol email** pathay (same path jasob MailWizz mail jay)
    - Result e queue/broadcast status dekhabe. Broadcast fully sent hole Queue table e `sent`/`cleaned` dekhbe.
 
-6. **Tracking (open/click)**
-   - Resend Dashboard → **Domains** → domain → Configuration e open/click tracking on korun ar tracking subdomain verify korun (ager message e detail).
-   - Resend Dashboard → **Webhooks** → endpoint add: `https://<relay-public-url>/webhooks/resend`, events select `email.opened` ar `email.clicked`.
-   - Signing secret ta `config.toml` er `[resend] webhook_secret = "whsec_..."` e din (ba `RESEND_WEBHOOK_SECRET` env).
-   - Dashboard → **Tracking** page e Daily/Weekly/Monthly stats ar kon kon contact open/click koreche dekhbe. Click na thakle links column e **no link**.
-   - **Purono (webhook setup er age) sent broadcast gular data**: app startup e Resend API theke auto-backfill kore; Tracking page er **Sync from Resend** button diye manually o sync korte parbe. Backfilled event gular date = broadcast sent time.
-   - Webhook URL publicly reachable hote hobe; HTTPS er jonno reverse proxy (Caddy/Nginx) use koro.
+## 5. Resend domain + open/click tracking (A to Z)
 
-## 5. MailWizz delivery server
+Resend tracking **default off**. Duita condition ek shathe true hole tabe tracking kaj kore:
+(1) domain e `open_tracking`/`click_tracking` on, ar (2) tracking subdomain DNS verify kora.
+Eta na korle Resend open/click event pathay na, tai webhook e kono real data ashe na.
+
+1. Resend Dashboard → **Domains** → **Add Domain** → apnar sending domain (e.g. `mail.example.com`).
+2. Resend ja DNS record dey (SPF, DKIM, optional DMARC) segulo DNS provider (Cloudflare/GoDaddy/Namecheap) e add koro, tarpor **Verify** chapao. Status `verified` hote hobe.
+3. Oi domain er **Configuration** tab → **Enable tracking metrics** → **Configure**:
+   - Open tracking = ON
+   - Click tracking = ON
+   - Tracking subdomain name dao (e.g. `links` → `links.mail.example.com`)
+   - **+Add domain** chapo
+4. Resend je **Tracking** CNAME record dekhabe (e.g. `links.mail.example.com` → `links1.resend-dns.com`) seta DNS e add koro. CAA record thakle Resend je CAA record dey setao add koro.
+5. **I've added the records** → verify koro. Tracking subdomain verified na hole open/click tracking active hobe na.
+6. Test: ekta test email pathiye Resend Dashboard → **Emails** → oi email e open/click event asha check koro.
+   - Click tracking on thakle email er link gulo `links.mail.example.com` diye rewrite hobe — eta normal.
+   - Plain-text only email e open tracking hoy na; HTML body thakte hobe.
+
+**Note:** Apple Mail Privacy Protection, Gmail image proxy, corporate scanners etc. delivery er same second e bot open/click generate kore.
+Tai relay **Main tracking** e sudhu delivery time er pore (strictly later) asha open/click count kore.
+
+## 6. HTTPS domain + Resend webhook (A to Z)
+
+Resend webhook sudhu public **HTTPS** URL e pathay. Local `http://ip:9090` e webhook ashe na.
+Permanent solution: akta domain/subdomain VPS er dike point kore Caddy diye HTTPS reverse proxy.
+
+### 6.1 Domain point koro
+1. DNS provider e `A` record add koro: `relay.example.com` → `<VPS public IP>` (TTL Auto/300).
+2. VPS provider er firewall/security group e port `80` ar `443` open koro.
+3. `1035` (SMTP) open rakho MailWizz er jonno; `9090` public e bondho rakhte paro (Caddy use korle dorkar nei).
+
+### 6.2 Caddy install + config (Ubuntu/Debian)
+`deploy.sh` first run e hostname ask kore, Caddy install kore, `/etc/caddy/Caddyfile` e apnar domain er reverse proxy auto set kore.
+Tai normally manual kichu korte hobe na — shudhu DNS `A` record ta server IP e point koro ar port 80/443 open koro.
+Manual setup dorkar hole:
+```bash
+sudo apt-get update
+sudo apt-get install -y debian-keyring debian-archive-keyring apt-transport-https curl
+curl -1sLf 'https://dl.cloudsmith.io/public/caddy/stable/gpg.key' | sudo gpg --dearmor -o /usr/share/keyrings/caddy-stable-archive-keyring.gpg
+curl -1sLf 'https://dl.cloudsmith.io/public/caddy/stable/debian.deb.txt' | sudo tee /etc/apt/sources.list.d/caddy-stable.list
+sudo apt-get update
+sudo apt-get install -y caddy
+```
+
+`/etc/caddy/Caddyfile`:
+```caddyfile
+relay.example.com {
+    reverse_proxy 127.0.0.1:9090
+}
+```
+Reload:
+```bash
+sudo systemctl reload caddy
+sudo systemctl status caddy
+```
+Caddy nijei Let's Encrypt certificate issue kore (port 80/443 reachable thakle).
+Check: `curl https://relay.example.com/health` → `{"status":"ok"}`.
+
+**Note:** `deploy.sh` first install e config.toml er admin bind `127.0.0.1:9090` rakhe, Caddy `127.0.0.1:9090` e proxy kore.
+Purono install e `0.0.0.0:9090` thakleo Caddy kaj korbe; chaile `[admin] bind = "127.0.0.1:9090"` kore restart koro.
+(Temporary test er jonno Cloudflare Tunnel ba ngrok o use korte paro, kintu permanent domain recommended.)
+
+### 6.3 Resend webhook add koro
+1. Resend Dashboard → **Webhooks** → **Add Endpoint**.
+2. Endpoint URL: `https://relay.example.com/webhooks/resend`
+3. Events select koro (6 tai must):
+   - `email.sent`
+   - `email.delivered`
+   - `email.opened`
+   - `email.clicked`
+   - `email.bounced`
+   - `email.complained`
+   (Chaile `email.delivery_delayed`, `email.failed`, `email.suppressed` o select korte paro; relay segulo ignore kore.)
+4. Save → signing secret copy koro (`whsec_...`).
+5. `/opt/resend-relay/config.toml` (ba local `config.toml`) e `[resend]` section e:
+   ```toml
+   [resend]
+   webhook_secret = "whsec_..."
+   ```
+   Ba systemd env: `RESEND_WEBHOOK_SECRET=whsec_...`
+6. Restart: `sudo systemctl restart resend-relay` (local hole `cargo run` abar start).
+7. Test: Resend Dashboard webhook page e **Send test** / replay, ba ekta real email pathiye open/click koro.
+   Log dekho: `journalctl -u resend-relay -f` → `tracking webhook stored` asha uchit.
+   Signature bhul hole log e `rejected Resend webhook with an invalid signature` ashe (401).
+
+**Important:** `email.sent` ar `email.delivered` webhook na thakle relay delivery time jante pare na, tai Main tracking kono open/click count korbe na (verification er jonno sent/delivered time lagbe). Resend webhook retry/replay kore purono event pathate paro.
+
+## 7. Tracking page (Main / Link / Fetch from Resend)
+
+Dashboard → **Tracking** e tin ta tab:
+
+- **Main tracking** — real webhook events. Opens/clicks count hoy sudhu jokhon event time delivery time er cheye strictly pore (delivery time na thakle sent time).
+  Delivery time == open/click time (same second) hole bot dhore bad; event time delivery er age hole o bad. Contact list e Opens, Clicks, Bounced, Complained column + date range + Export CSV. Summary cards e Opens, Clicks, Bounces, Complaints.
+- **Link tracking** — kon link e koyta click, koyta unique contact, last click time. Same date range + Export CSV.
+- **Fetch from Resend** — purono broadcast er Resend API counts (`GET /broadcasts/:id/recipients?type=opened|clicked|bounced|complained`) import kore.
+  Button: **Fetch from Resend**. Eta Resend er aggregate counts, event-wise timestamp nei tai Main tracking theke alada rakha hoy.
+  Startup e automatic recent 90 diner backfill hoy; button sob available batch sync kore.
+
+Date filter: `From date` / `To date` (UTC, inclusive) ba Quick range (Today / Last 7 days / Last 30 days / All time).
+Export CSV selected tab + selected date range er jonno download hoy.
+
+**Rule summary (Main tracking):**
+- `email.sent` / `email.delivered` webhook theke message id er time store hoy.
+- `email.opened` / `email.clicked` webhook er time `> delivered_at` (na thakle `> sent_at`) hole verified.
+- `email.bounced` / `email.complained` webhook direct Main tracking e Bounces/Complaints hisebe ashe (bot filter lage na).
+- Same second / before delivery / time na jana event Main tracking e dekhabe na.
+- `Fetch from Resend` data kokhono Main tracking e mix hobe na.
+- Export CSV columns: `email,opens,clicks,bounced,complained,last_event,clicked_links`.
+
+## 8. MailWizz open/click forwarding (A to Z)
+
+Resend webhook theke real open/click peleo MailWizz campaign stats e update korte relay MailWizz API call kore.
+MailWizz API endpoint:
+- Open: `GET {API-URL}/campaigns/{campaign_uid}/track-opening/{subscriber_uid}`
+- Click: `GET {API-URL}/campaigns/{campaign_uid}/track-url/{subscriber_uid}/{url_hash}`
+Header: `X-Api-Key: <MailWizz API key>`
+
+Setup:
+1. MailWizz e campaign **Track opens** ar **Track clicks** ON koro, jate outgoing email HTML e MailWizz tracking pixel (`track-opening`) ar link (`track-url`) URL thake.
+   Ei URL gulo theke relay campaign_uid + subscriber_uid + url_hash ber kore.
+2. MailWizz → customer/account → **API keys** → API key create/collect koro.
+3. MailWizz API URL: `https://<mailwizz-domain>/api/index.php` (clean URL na thakle `index.php` part ta must; trailing slash nei).
+4. Relay Dashboard → **Settings** → **MailWizz campaign tracking**:
+   - `Forward Resend opens and clicks to MailWizz` = ON
+   - `MailWizz API base URL` = `https://<mailwizz-domain>/api/index.php`
+   - `MailWizz API key` = apnar key
+   - Save
+5. Enable korar jonno `[resend] webhook_secret` set thaka lagbe (relay sudhu signed live webhook forward kore).
+6. Test: campaign pathao → email open/click koro (delivery er pore, alada second e) → MailWizz campaign stats e open/click barbe.
+   Relay log e `MailWizz tracking forward failed` asle API URL/key/permission check koro. Forward fail korle webhook 503 dey, Resend retry kore.
+
+**Note:** Forwarding only real (verified) events er jonno hoy — same-second bot open/click MailWizz e jay na.
+Agar HTML e MailWizz tracking URL na thake (tracking off / personalization nei), relay kichu forward korte parbe na.
+
+## 9. MailWizz delivery server
 - Host: ei machine er IP (same machine hole `127.0.0.1`)
 - Port: `1035`
 - Username / Password: dashboard er SMTP intake e ja set korle
 - Encryption: none (TLS nei)
 - Test connection → `250` asha uchit
 
-## 6. Queue dekha / control
+## 10. Queue dekha / control
 Dashboard e alada **Queue** ar **Log** section, duitatei page per 20 items:
 - **Queue**: queue stats (pending / invalid / contact_added / broadcast_created / sent / failed) + per-item list (email, status, batch, broadcast, attempts, error)
 - **Log**: protita broadcast batch + **Contacts** column (oi batch e koyta recipient chilo), status, broadcast id, error
 - Prev / Next diye page change; `Retry failed items` failed item gulo abar queue te dey
 - Broadcast sent hole contact **delete hoy na** — shudhu segment theke remove hoy. Prottek 2 min e check kore account e `500+` live contact hole oldest gulo delete kore (`[retention]` config: `interval_secs`, `max_contacts`). Active segment er contact kokhono delete hoy na.
 
-## 7. Useful commands
+## 11. Useful commands
 ```powershell
 cargo run -- demo                 # offline one-email circle (mock Resend/Stalwart, no real send)
-cargo test                        # 30 tests
+cargo test
 cargo test --test cycle_e2e -- --nocapture
 cargo fmt; cargo clippy --all-targets -- -D warnings
 ```
 
-## 8. Files / data
+## 12. Files / data
 - `relay.db` — queue (unlimited), accounts, settings, admin login (SQLite)
 - `relay.key` — encryption key (auto-generated, gitignored)
 - `config.toml` — optional bootstrap. `batch.size = 20`, `queue.max_size = 0` (unlimited).
 - Restart korleo login, SMTP login, verifier settings, accounts sob thake.
 - Account `edit` korle API key field khali rakhle purono key tai thake (replace korte chaile notun key dao).
 
-## 9. Stalwart verification detail
+## 13. Stalwart verification detail
 Relay Stalwart er Email Delivery test API use kore:
 
 ```
@@ -115,27 +243,38 @@ Accept: text/event-stream
 - TLSa/DANE/MTA-STS error stage gulo path noise, mailbox verdict na
 - Login/permission test: `GET {base}/api/token/delivery` → `Check login` button
 
-## 10. VPS deploy (one command)
+## 14. VPS deploy (one command)
 Ubuntu / Debian / RHEL / Alma / Rocky te:
 
 ```bash
+git pull
 sudo bash deploy.sh
 ```
+Prothom bar script hostname jiggesh korbe, e.g. `relay.example.com` dao (ba `sudo bash deploy.sh relay.example.com`).
+Hostname `/opt/resend-relay/domain` e save thake, tai porer deploy e ar jiggesh korbe na.
 
 Script ta:
 - Rust + build dependency install kore (na thakle)
 - release binary build kore `/opt/resend-relay/resend-relay` e install kore
-- first run e `config.toml` banay (dashboard `0.0.0.0:9090`)
+- first run e `config.toml` banay (dashboard `127.0.0.1:9090`, Caddy HTTPS diye expose hoy)
 - `resend-relay.service` systemd unit likhe enable + start kore
+- hostname diye Caddy install kore, `/etc/caddy/Caddyfile` e `reverse_proxy 127.0.0.1:9090` likhe Caddy enable/restart kore
+- print kore: dashboard URL + webhook URL `https://<hostname>/webhooks/resend`
 
-Update korte chaile abar `sudo bash deploy.sh` — binary rebuild + restart hobe, kintu
-`/opt/resend-relay/relay.db`, `relay.key`, `config.toml` **delete/overwrite hobe na**.
+DNS e oi hostname er `A` record server IP e point koro ar firewall e port `80` + `443` open koro (Let's Encrypt certificate er jonno).
+Purono `Caddyfile` thakle backup `Caddyfile.bak.<timestamp>` banay.
+
+Update korte chaile abar `git pull && sudo bash deploy.sh` — binary rebuild + restart hobe, kintu
+`/opt/resend-relay/relay.db`, `relay.key`, `config.toml`, `domain` **delete/overwrite hobe na**.
 DB na thakle app nijei notun banay; thakle purono data thake.
+Hostname change korte chaile: `sudo bash deploy.sh new.example.com` ba `domain` file edit kore redeploy.
 
 ```bash
-systemctl status resend-relay
+systemctl status resend-relay caddy
 journalctl -u resend-relay -f
+journalctl -u caddy -f
 ```
 
-Firewall / provider security group e port `1035` (SMTP) ar `9090` (dashboard) open koro.
+Firewall / provider security group e port `1035` (SMTP) ar `80`/`443` (Caddy HTTPS) open koro.
+`9090` public e na khule Caddy diye `https://relay.example.com` use koro.
 Dashboard login: `smsohag` / `SOhag999@#`.

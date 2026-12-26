@@ -1,20 +1,103 @@
 #!/usr/bin/env bash
 # One-command install/update for Linux VPS (Ubuntu/Debian/RHEL/Alma/Rocky).
-# Usage: sudo bash deploy.sh
-# Re-running updates the binary and restarts the service; relay.db, relay.key and
-# config.toml in /opt/resend-relay are never deleted or overwritten.
+# Usage: sudo bash deploy.sh [relay.example.com]
+# First run asks for the HTTPS hostname and configures Caddy automatically.
+# Re-running updates the binary and restarts the service; relay.db, relay.key,
+# config.toml and domain in /opt/resend-relay are never deleted or overwritten.
 
 set -euo pipefail
 
 APP="resend-relay"
 SERVICE="resend-relay"
 INSTALL_DIR="/opt/resend-relay"
+DOMAIN_FILE="${INSTALL_DIR}/domain"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 if [[ ${EUID} -ne 0 ]]; then
   echo "Please run as root: sudo bash deploy.sh" >&2
   exit 1
 fi
+
+RELAY_HOSTNAME="${1:-${RELAY_HOSTNAME:-}}"
+if [[ -z "$RELAY_HOSTNAME" && -f "$DOMAIN_FILE" ]]; then
+  RELAY_HOSTNAME="$(tr -d '[:space:]' <"$DOMAIN_FILE")"
+fi
+if [[ -z "$RELAY_HOSTNAME" && -t 0 ]]; then
+  while [[ -z "$RELAY_HOSTNAME" ]]; do
+    read -r -p "Enter domain for HTTPS (e.g. relay.example.com): " RELAY_HOSTNAME || true
+    RELAY_HOSTNAME="${RELAY_HOSTNAME#http://}"
+    RELAY_HOSTNAME="${RELAY_HOSTNAME#https://}"
+    RELAY_HOSTNAME="${RELAY_HOSTNAME%%/*}"
+    RELAY_HOSTNAME="$(printf '%s' "$RELAY_HOSTNAME" | tr -d '[:space:]')"
+    if [[ ! "$RELAY_HOSTNAME" =~ ^[A-Za-z0-9.-]+\.[A-Za-z0-9-]+$ ]]; then
+      echo "Invalid hostname. Example: relay.example.com" >&2
+      RELAY_HOSTNAME=""
+    fi
+  done
+elif [[ -z "$RELAY_HOSTNAME" ]]; then
+  echo "WARNING: no hostname given (set RELAY_HOSTNAME or run interactively); skipping Caddy setup." >&2
+fi
+
+install_caddy() {
+  if command -v caddy >/dev/null 2>&1; then
+    return 0
+  fi
+  echo "==> Installing Caddy"
+  if command -v apt-get >/dev/null 2>&1; then
+    apt-get update -y
+    DEBIAN_FRONTEND=noninteractive apt-get install -y \
+      debian-keyring debian-archive-keyring apt-transport-https curl gnupg
+    curl -1sLf 'https://dl.cloudsmith.io/public/caddy/stable/gpg.key' \
+      | gpg --dearmor --yes -o /usr/share/keyrings/caddy-stable-archive-keyring.gpg
+    curl -1sLf 'https://dl.cloudsmith.io/public/caddy/stable/debian.deb.txt' \
+      >/etc/apt/sources.list.d/caddy-stable.list
+    apt-get update -y
+    DEBIAN_FRONTEND=noninteractive apt-get install -y caddy
+  elif command -v dnf >/dev/null 2>&1; then
+    dnf install -y 'dnf-command(copr)' || true
+    dnf copr enable -y @caddy/caddy
+    dnf install -y caddy
+  elif command -v yum >/dev/null 2>&1; then
+    yum install -y yum-plugin-copr || true
+    yum copr enable -y @caddy/caddy
+    yum install -y caddy
+  else
+    echo "Unsupported package manager for automatic Caddy install." >&2
+    return 1
+  fi
+  command -v caddy >/dev/null 2>&1
+}
+
+setup_caddy() {
+  if [[ -z "$RELAY_HOSTNAME" ]]; then
+    return 0
+  fi
+  echo "==> Configuring Caddy for https://${RELAY_HOSTNAME}"
+  if ! install_caddy; then
+    echo "WARNING: Caddy install failed. Install Caddy manually and proxy ${RELAY_HOSTNAME} -> 127.0.0.1:9090." >&2
+    return 0
+  fi
+  mkdir -p /etc/caddy
+  if [[ -f /etc/caddy/Caddyfile ]] && ! grep -q "resend-relay" /etc/caddy/Caddyfile; then
+    cp /etc/caddy/Caddyfile "/etc/caddy/Caddyfile.bak.$(date +%s)"
+  fi
+  cat >/etc/caddy/Caddyfile <<EOF
+# resend-relay (managed by deploy.sh)
+${RELAY_HOSTNAME} {
+    reverse_proxy 127.0.0.1:9090
+}
+EOF
+  printf '%s\n' "$RELAY_HOSTNAME" >"$DOMAIN_FILE"
+  chown "$APP":"$APP" "$DOMAIN_FILE" 2>/dev/null || true
+  systemctl enable caddy >/dev/null 2>&1 || true
+  systemctl reload-or-restart caddy || systemctl start caddy
+  sleep 1
+  if systemctl is-active --quiet caddy; then
+    echo "Caddy is active. Webhook URL: https://${RELAY_HOSTNAME}/webhooks/resend"
+  else
+    echo "WARNING: Caddy is not active. Check: journalctl -u caddy -n 50" >&2
+  fi
+}
 
 echo "==> Installing build dependencies"
 if command -v apt-get >/dev/null 2>&1; then
@@ -46,9 +129,8 @@ install -d -m 0755 "$INSTALL_DIR"
 install -m 0755 "$SCRIPT_DIR/target/release/${APP}" "$INSTALL_DIR/${APP}"
 
 if [[ ! -f "$INSTALL_DIR/config.toml" ]]; then
-  echo "==> First install: creating config.toml (dashboard bound to 0.0.0.0:9090)"
+  echo "==> First install: creating config.toml (dashboard bound to 127.0.0.1:9090, exposed via Caddy)"
   install -m 0644 "$SCRIPT_DIR/config.example.toml" "$INSTALL_DIR/config.toml"
-  sed -i 's/^bind = "127.0.0.1:9090"/bind = "0.0.0.0:9090"/' "$INSTALL_DIR/config.toml"
 else
   echo "==> Existing config.toml kept"
 fi
@@ -137,10 +219,18 @@ fi
 
 systemctl --no-pager --lines=0 status "$SERVICE" || true
 
+setup_caddy
+
 echo
-echo "Done. Dashboard: http://<server-ip>:9090"
+if [[ -n "$RELAY_HOSTNAME" ]]; then
+  echo "Done. Dashboard: https://${RELAY_HOSTNAME}"
+  echo "Webhook URL: https://${RELAY_HOSTNAME}/webhooks/resend"
+  echo "DNS: point ${RELAY_HOSTNAME} A record to this server IP and open ports 80 + 443."
+else
+  echo "Done. Dashboard: http://<server-ip>:9090"
+fi
 echo "SMTP bind: ${SMTP_BIND}"
 echo "Login: smsohag (see setup.md)"
-echo "Open ports 1035 and 9090 in your firewall / provider security group."
-echo "Data (relay.db, relay.key, config.toml) lives in ${INSTALL_DIR} and survives updates."
+echo "Open ports 1035 (SMTP) and 80/443 (Caddy HTTPS) in your firewall / provider security group."
+echo "Data (relay.db, relay.key, config.toml, domain) lives in ${INSTALL_DIR} and survives updates."
 echo "Logs: journalctl -u ${SERVICE} -f"

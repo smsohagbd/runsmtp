@@ -4,6 +4,7 @@ pub mod config;
 pub mod crypto;
 pub mod db;
 pub mod demo;
+mod mailwizz;
 pub mod queue;
 pub mod resend;
 pub mod retention;

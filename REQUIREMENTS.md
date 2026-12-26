@@ -81,3 +81,4 @@ migrations/  tests/  AGENTS.md  .agents/skills/resend-relay/SKILL.md
 - Invalid addresses never reach Resend.
 - Restart mid-batch causes no duplicates and no lost items.
 - Mock-based tests for Resend + Stalwart.
+Tracking: main view counts only webhook opens/clicks strictly after delivery time (fallback sent time); same-second/pre-delivery events are hidden. Bounces/complaints come from webhooks and Resend API history (separate "Fetch from Resend" view, which also imports opens/clicks/bounces/complaints). Link tracking groups verified clicks by URL. Both support date range + CSV export. MailWizz tracking forwarding: dashboard-configurable, default off; forwards only verified signed-webhook open/click events using recipient-specific MailWizz API tracking paths from retained SMTP messages. deploy.sh first run asks for HTTPS hostname and auto-configures Caddy.

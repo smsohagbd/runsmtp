@@ -13,7 +13,7 @@ use axum::{
 use serde::Deserialize;
 use serde_json::{json, Value};
 use tokio::net::TcpListener;
-use tracing::{info, warn};
+use tracing::{debug, info, warn};
 
 use crate::{
     auth, queue,
@@ -61,6 +61,7 @@ fn router(state: Arc<AppState>) -> Router {
         .route("/queue/retry-failed", post(retry_failed))
         .route("/settings/verifier", get(get_verifier).put(save_verifier))
         .route("/settings/smtp", get(get_smtp).put(save_smtp))
+        .route("/settings/mailwizz", get(get_mailwizz).put(save_mailwizz))
         .route("/settings/batch", get(get_batch).put(save_batch))
         .route(
             "/settings/resend-unsubscribe",
@@ -70,6 +71,7 @@ fn router(state: Arc<AppState>) -> Router {
         .route("/test/send", post(send_test))
         .route("/tracking/summary", get(tracking_summary))
         .route("/tracking/contacts", get(tracking_contacts))
+        .route("/tracking/links", get(tracking_links))
         .route("/tracking/export.csv", get(tracking_export))
         .route("/tracking/sync", post(sync_tracking))
         .route_layer(middleware::from_fn_with_state(state.clone(), require_auth));
@@ -686,6 +688,22 @@ async fn save_batch(
     get_batch(State(state)).await
 }
 
+async fn get_mailwizz(State(s): State<Arc<AppState>>) -> Result<Json<Value>, ApiError> {
+    crate::mailwizz::view(&s)
+        .await
+        .map(Json)
+        .map_err(ApiError::internal)
+}
+async fn save_mailwizz(
+    State(s): State<Arc<AppState>>,
+    Json(p): Json<crate::mailwizz::Patch>,
+) -> Result<Json<Value>, ApiError> {
+    crate::mailwizz::save(&s, p)
+        .await
+        .map_err(ApiError::bad_request)?;
+    get_mailwizz(State(s)).await
+}
+
 async fn get_resend_unsubscribe(
     State(state): State<Arc<AppState>>,
 ) -> Result<Json<Value>, ApiError> {
@@ -863,16 +881,32 @@ async fn send_test(
 struct TrackingQuery {
     range: Option<String>,
     date: Option<String>,
+    from: Option<String>,
+    to: Option<String>,
+    source: Option<String>,
+    #[serde(rename = "type")]
+    kind: Option<String>,
     page: Option<i64>,
     per_page: Option<i64>,
+}
+
+impl TrackingQuery {
+    fn filter(&self) -> tracking::Query {
+        tracking::Query {
+            source: tracking::Source::parse(self.source.as_deref().unwrap_or("main")),
+            range: tracking::Range::parse(self.range.as_deref().unwrap_or("daily")),
+            date: self.date.clone(),
+            from: self.from.clone(),
+            to: self.to.clone(),
+        }
+    }
 }
 
 async fn tracking_summary(
     State(state): State<Arc<AppState>>,
     Query(query): Query<TrackingQuery>,
 ) -> Result<Json<Value>, ApiError> {
-    let range = tracking::Range::parse(query.range.as_deref().unwrap_or("daily"));
-    let summary = tracking::summary_for(&state.pool, range, query.date.as_deref())
+    let summary = tracking::summary(&state.pool, &query.filter())
         .await
         .map_err(ApiError::internal)?;
     Ok(Json(
@@ -884,14 +918,25 @@ async fn tracking_contacts(
     State(state): State<Arc<AppState>>,
     Query(query): Query<TrackingQuery>,
 ) -> Result<Json<Value>, ApiError> {
-    let range = tracking::Range::parse(query.range.as_deref().unwrap_or("daily"));
     let (page, per_page, _) = page_params(query.page, query.per_page);
-    let contacts =
-        tracking::contacts_for(&state.pool, range, query.date.as_deref(), page, per_page)
-            .await
-            .map_err(ApiError::internal)?;
+    let contacts = tracking::contacts(&state.pool, &query.filter(), page, per_page)
+        .await
+        .map_err(ApiError::internal)?;
     Ok(Json(
         serde_json::to_value(contacts).map_err(ApiError::internal)?,
+    ))
+}
+
+async fn tracking_links(
+    State(state): State<Arc<AppState>>,
+    Query(query): Query<TrackingQuery>,
+) -> Result<Json<Value>, ApiError> {
+    let (page, per_page, _) = page_params(query.page, query.per_page);
+    let links = tracking::links(&state.pool, &query.filter(), page, per_page)
+        .await
+        .map_err(ApiError::internal)?;
+    Ok(Json(
+        serde_json::to_value(links).map_err(ApiError::internal)?,
     ))
 }
 
@@ -899,15 +944,29 @@ async fn tracking_export(
     State(state): State<Arc<AppState>>,
     Query(query): Query<TrackingQuery>,
 ) -> Result<Response, ApiError> {
-    let range = tracking::Range::parse(query.range.as_deref().unwrap_or("daily"));
-    let csv = tracking::export_csv(&state.pool, range, query.date.as_deref())
-        .await
-        .map_err(ApiError::internal)?;
-    let filename = query
-        .date
-        .as_deref()
-        .map(|date| format!("tracking-{date}.csv"))
-        .unwrap_or_else(|| format!("tracking-{}.csv", range.as_str()));
+    let filter = query.filter();
+    let links = query.kind.as_deref() == Some("links");
+    let csv = if links {
+        tracking::export_links_csv(&state.pool, &filter)
+            .await
+            .map_err(ApiError::internal)?
+    } else {
+        tracking::export_csv(&state.pool, &filter)
+            .await
+            .map_err(ApiError::internal)?
+    };
+    let period = match (
+        query.from.as_deref().filter(|v| !v.is_empty()),
+        query.to.as_deref().filter(|v| !v.is_empty()),
+    ) {
+        (Some(from), Some(to)) => format!("{from}-to-{to}"),
+        _ => query
+            .date
+            .clone()
+            .unwrap_or_else(|| filter.range.as_str().to_string()),
+    };
+    let prefix = if links { "links" } else { "tracking" };
+    let filename = format!("{prefix}-{period}.csv");
     let mut response = csv.into_response();
     response.headers_mut().insert(
         header::CONTENT_TYPE,
@@ -922,7 +981,7 @@ async fn tracking_export(
 }
 
 async fn sync_tracking(State(state): State<Arc<AppState>>) -> Result<Json<Value>, ApiError> {
-    let (batches, events) = tracking::sync_recent(&state, 500)
+    let (batches, events) = tracking::sync_all(&state)
         .await
         .map_err(ApiError::internal)?;
     Ok(Json(json!({ "batches": batches, "events": events })))
@@ -971,7 +1030,30 @@ async fn resend_webhook(
     };
 
     let event_type = payload["type"].as_str().unwrap_or_default();
-    if event_type != "email.opened" && event_type != "email.clicked" {
+    let event_second = payload["created_at"]
+        .as_str()
+        .and_then(tracking::parse_iso8601);
+    let message = payload["data"]["email_id"]
+        .as_str()
+        .filter(|v| !v.is_empty());
+    if event_type == "email.sent" || event_type == "email.delivered" {
+        if let (Some(id), Some(at)) = (message, event_second) {
+            let kind = if event_type == "email.delivered" {
+                tracking::MessageTime::Delivered
+            } else {
+                tracking::MessageTime::Sent
+            };
+            if let Err(error) = tracking::record_message_time(&state.pool, id, kind, at).await {
+                warn!(error = %error, "storing message time failed");
+                return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+            }
+        }
+        return StatusCode::OK.into_response();
+    }
+    if !matches!(
+        event_type,
+        "email.opened" | "email.clicked" | "email.bounced" | "email.complained"
+    ) {
         return Json(json!({ "ok": true, "ignored": event_type })).into_response();
     }
 
@@ -1001,6 +1083,12 @@ async fn resend_webhook(
             continue;
         };
         let event_id = format!("{svix_id}:{event_type}:{email}");
+        if let Some(id) = message {
+            if let Err(error) = tracking::record_event_message(&state.pool, &event_id, id).await {
+                warn!(error = %error, "storing event message link failed");
+                return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+            }
+        }
         if let Err(error) = tracking::record(
             &state.pool,
             &tracking::Event {
@@ -1012,6 +1100,7 @@ async fn resend_webhook(
                 subject,
                 occurred_at,
                 count: 1,
+                source: "webhook",
             },
         )
         .await
@@ -1022,6 +1111,42 @@ async fn resend_webhook(
                 Json(json!({ "error": "storage failed" })),
             )
                 .into_response();
+        }
+        if let Some(bid) = broadcast_id
+            .filter(|_| !secret.is_empty() && (event_type == "email.opened" || link.is_some()))
+        {
+            match tracking::is_main_event(&state.pool, &event_id).await {
+                Ok(true) => {
+                    if let Err(error) = crate::mailwizz::forward(
+                        &state,
+                        &event_id,
+                        bid,
+                        email,
+                        if event_type == "email.clicked" {
+                            link
+                        } else {
+                            None
+                        },
+                    )
+                    .await
+                    {
+                        warn!(
+                            error = %error,
+                            broadcast_id = %bid,
+                            %email,
+                            "MailWizz tracking forward failed; requesting webhook retry"
+                        );
+                        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+                    }
+                }
+                Ok(false) => {
+                    debug!(broadcast_id = %bid, %email, event_type, "skipping MailWizz forward for unverified event");
+                }
+                Err(error) => {
+                    warn!(error = %error, "checking verified tracking event failed");
+                    return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+                }
+            }
         }
         stored += 1;
     }
