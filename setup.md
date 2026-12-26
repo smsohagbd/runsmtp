@@ -92,6 +92,9 @@ Resend webhook sudhu public **HTTPS** URL e pathay. Local `http://ip:9090` e web
 Amra **Cloudflare** diye public HTTPS/SSL handle kori; server e Caddy shudhu **HTTP :9443** e reverse proxy kore.
 Tai server e Let's Encrypt/SSL certificate laga na, port 80/443 o laga na.
 
+**Recommended setup: Cloudflare Tunnel** — step-by-step guide: [`CLOUDFLARE_TUNNEL.md`](CLOUDFLARE_TUNNEL.md).
+Tunnel use korle inbound `9443` khulte o hoy na, zone SSL mode change korte o hoy na.
+
 ### 6.1 Domain point koro (Cloudflare)
 1. Cloudflare DNS e `A` record: `relay.example.com` → `<VPS public IP>`, Proxy status **Proxied (orange cloud)**.
 2. Cloudflare public HTTPS (`https://relay.example.com`) nijei provider kore.
